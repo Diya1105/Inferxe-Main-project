@@ -68,7 +68,43 @@ def test_concurrent_deployments_never_exceed_capacity() -> None:
     ):
         results = asyncio.run(_run_concurrent())
 
-    successes = [r for r in results if not isinstance(r, Exception)]
+    successes = [r for r in results if not isinstance(r, BaseException)]
     failures = [r for r in results if isinstance(r, ProviderCapacityUnavailableError)]
     assert len(successes) == 2
     assert len(failures) == 3
+
+
+def test_concurrent_deployments_with_async_yield_never_exceed_capacity() -> None:
+    provider = MockGpuProvider()
+    offer = _make_offer(qty=2)
+
+    async def _yielding_list_offerings():
+        await asyncio.sleep(0.01)
+        return [offer]
+
+    async def _run_concurrent():
+        reqs = [
+            ProvisionRequest(
+                deployment_id=f"yield-conc-{i}",
+                customer_id="cust-1",
+                model_name="H100 SXM5",
+                gpu_id="h100-sxm5",
+            )
+            for i in range(6)
+        ]
+        return await asyncio.gather(*(provider.provision_instance(r) for r in reqs), return_exceptions=True)
+
+    with (
+        patch.object(provider, "list_offerings", side_effect=_yielding_list_offerings),
+        patch.object(MockGpuProvider, "_count_db_active_deployments", return_value=0),
+    ):
+        results = asyncio.run(_run_concurrent())
+
+    successes = [r for r in results if not isinstance(r, BaseException)]
+    failures = [r for r in results if isinstance(r, ProviderCapacityUnavailableError)]
+    assert len(successes) == 2
+    assert len(failures) == 4
+    assert len(provider._instances) == 2
+    assert len(provider._deployment_index) == 2
+    for handle in successes:
+        assert provider._instances[handle.provider_instance_id] == handle
