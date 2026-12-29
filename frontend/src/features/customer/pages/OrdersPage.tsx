@@ -104,9 +104,14 @@ export function cancelOutcomeMessage(order: OrderView, refund: OrderRefundResult
 export default function OrdersPage() {
   const section = getSection('orders')
   usePageMeta(section.label, section.description)
-  const { state, workspace, refresh } = useCustomerWorkspace()
+  const { state, workspace, refresh: refreshWorkspace } = useCustomerWorkspace()
   const gpuOrders = useAsyncResource(fetchGpuOrders, { cacheKey: 'gpu-orders' })
   useRefreshWhenVisible(gpuOrders.refresh)
+  // The table shows the PostgreSQL list when it has rows, else the workspace's orders: reload both.
+  const refresh = () => {
+    refreshWorkspace()
+    gpuOrders.refresh()
+  }
 
   // Selected records
   const allOrders = useMemo(() => {
