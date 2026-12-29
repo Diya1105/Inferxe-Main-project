@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Wallet } from 'lucide-react'
 import { fetchWalletBalance } from '../data/serviceClients'
@@ -22,6 +23,11 @@ export function SidebarWalletCard({
   onNavigate?: () => void
 }) {
   const walletRes = useAsyncResource(fetchWalletBalance, { cacheKey: 'wallet' })
+  useEffect(() => {
+    const onWalletChange = () => walletRes.refresh()
+    window.addEventListener('inferxe_wallet_change', onWalletChange)
+    return () => window.removeEventListener('inferxe_wallet_change', onWalletChange)
+  }, [walletRes.refresh])
   const data = walletRes.state.data
   const totalBalance = data?.balance ?? null
   const availableBalance = data?.availableBalance ?? null

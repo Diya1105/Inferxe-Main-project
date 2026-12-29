@@ -47,7 +47,13 @@ test('insert applies the migration defaults: uuid id, portal llm, status open, t
   assert.equal(data.status, 'open')
   assert.ok(!Number.isNaN(Date.parse(data.created_at)))
   assert.equal(data.updated_at, data.created_at)
-  assert.deepEqual(Object.keys(data).sort(), ['category', 'created_at', 'id', 'portal', 'status', 'subject', 'updated_at', 'user_id'])
+  assert.equal(data.priority, 'medium')
+  assert.equal(data.assigned_admin_id, null)
+  assert.equal(data.assigned_at, null)
+  assert.deepEqual(
+    Object.keys(data).sort(),
+    ['assigned_admin_id', 'assigned_at', 'category', 'created_at', 'id', 'portal', 'priority', 'status', 'subject', 'updated_at', 'user_id'],
+  )
 })
 
 test('ticket checks: category, status, portal, subject 3-200, required columns, known profile', async () => {

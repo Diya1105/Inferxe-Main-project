@@ -107,7 +107,9 @@ PROPOSED = ["005_admin_permissions.sql",  # diyal05, 2026-12-07; no dependencies
             # 050 (applied to inferxe_Development 2026-12-25): narrows 021's table to SELECT, INSERT for service_role.
             # Two files use 050 (as 013-018 and 021); migrate.py tracks them by file name.
             "050_llm_health_check_history_service_role_grants.sql",
-            "050_support_tickets.sql"]  # LLM portal support tickets, 2026-12-23; needs 000 only
+            "050_support_tickets.sql",  # LLM portal support tickets, 2026-12-23; needs 000 only
+            "051_gpu_bookings.sql",  # team GPU booking on the company's own machine, 2026-12-26; needs 000 only
+            "051_support_ticket_management.sql"]  # assignment, priority, per-admin reads, 2026-12-25; needs 050
 GPU_INDEXES_AFTER_014 = ["gpu_health_history_pkey", "idx_gpu_health_history_gpu_created",
                          "idx_gpu_health_history_status", "ix_gpu_health_history_created_at"]
 
@@ -302,22 +304,29 @@ def recovery(srv, r):
     conn = srv.fresh_db(db)
     cur = conn.cursor()
     print("### 1. Recovery: fresh build (applied chain + proposed migrations), then the whole list again")
+    # 050 enforces an exact 8-column list on support_tickets; once 051 adds assignment/priority columns, re-running 050
+    # aborts by design. 050's own idempotency is verified in section 1n (before 051).
+    skip_on_rerun = {"050_support_tickets.sql"}
     for run in (1, 2):
         for m in APPLIED + PROPOSED:
             if m == "SEED":
                 if run == 1:
                     cur.execute(SEED_ADMIN)
                 continue
+            if run == 2 and m in skip_on_rerun:
+                r.skip(f"run 2: {m}", "schema extended by 051_support_ticket_management.sql (rerun tested in 1n)")
+                continue
             rc, err = srv.psql_file(db, MIGRATIONS / m)
             r.ok(f"run {run}: {m}", (rc, err if rc else ""), (0, ""))
 
     print("### 1b. End state")
-    r.ok("64 public tables (32 baseline + 13 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
+    r.ok("66 public tables (32 baseline + 13 from migrations incl. routing_decisions, rate_limit_counters, payment_orders,"
          " llm_model_endpoints, deployment_events, llm_health_check_history (021), wallet_subpaisa_balances,"
          " wallet_subpaisa_entries + 5 persistent-volume tables + 2 admin-permission tables + 2 wallet-reservation tables"
          " + 3 serverless tables + 2 coupon tables from 038_gpu + 2 capacity-override tables from 048"
-         " + llm_model_health_check_history from 049 + 2 support tables from 050_support_tickets)",
-         one(cur, "select count(*) from pg_tables where schemaname='public'"), 64)
+         " + llm_model_health_check_history from 049 + 2 support tables from 050_support_tickets + gpu_bookings from 051"
+         " + support_ticket_reads from 051_support_ticket_management)",
+         one(cur, "select count(*) from pg_tables where schemaname='public'"), 66)
     # 021 grants SELECT, INSERT but never revokes Supabase's default ALL from service_role (048/049 revoke first);
     # 050 (later in the chain) narrows it. 021's reviewed SQL is not changed.
     r.ok("021 + 050: llm_health_check_history has RLS, its one service_role policy, service_role has SELECT and INSERT "
@@ -643,10 +652,10 @@ def migrate_tool(srv, r):
 
     rc, out = run("status")
     # 035 reads applied on a server without pg_cron (this local cluster): there is nothing to schedule here.
-    r.ok("status: all 46 pending migrations (both chains, 005, 019-027 incl. 021_llm_health_check_history, 029-034, 036-037, "
-         "038_gpu, 039-046, 048-050 incl. both 050 files) reported NOT applied; 035 reads "
+    r.ok("status: all 47 pending migrations (both chains, 005, 019-027 incl. 021_llm_health_check_history, 029-034, 036-037, "
+         "038_gpu, 039-046, 048-051 incl. both 050 files) reported NOT applied; 035 reads "
          "applied without pg_cron and 038 is present from the baseline", (rc, out.count("NOT applied"), "applied      035" in out,
-         "applied      038" in out), (0, 46, True, True))
+         "applied      038" in out), (0, 47, True, True))
     rc, out = run("apply", "015_persistent_volume_files.sql", "--confirm", "015_persistent_volume_files.sql")
     r.ok("apply refuses a migration whose dependency is missing (015 volumes before 013 volumes)",
          (rc != 0, "needs 013_persistent_storage_volumes.sql" in out), (True, True))
@@ -679,7 +688,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "023_inference_billing_detail_and_wallet_integrity.sql", "--confirm", "023_inference_billing_detail_and_wallet_integrity.sql")
     r.ok("apply 023 refused while 022 is missing", (rc != 0, "needs 022_fk_indexes_and_numeric_nan_guards.sql" in out), (True, True))
     rc, out = run("status")
-    r.ok("status after: 10 applied including baseline 038, 39 pending", (out.count("NOT applied"), out.count("  applied ")), (39, 10))
+    r.ok("status after: 10 applied including baseline 038, 40 pending", (out.count("NOT applied"), out.count("  applied ")), (40, 10))
     r.ok("status shows 019's low-traffic warning", "apply at low traffic" in out, True)
     r.ok("status never writes: no new objects from a status run",
          one(cur, "select count(*) from pg_proc where proname = 'rate_limit_hit'"), 0)
@@ -711,7 +720,7 @@ def migrate_tool(srv, r):
     rc, out = run("apply", "022_fk_indexes_and_numeric_nan_guards.sql", "--confirm", "022_fk_indexes_and_numeric_nan_guards.sql")
     r.ok("apply 022 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 022: 12 applied, 37 pending", (out.count("NOT applied"), out.count("  applied ")), (37, 12))
+    r.ok("status after 022: 12 applied, 38 pending", (out.count("NOT applied"), out.count("  applied ")), (38, 12))
     name = "023_inference_billing_detail_and_wallet_integrity.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 023: applied and verified", (rc, "applied and verified" in out), (0, True))
@@ -747,8 +756,8 @@ def migrate_tool(srv, r):
          ("ok", "23514", "23514", "23514", "23514"))
     cur.execute("rollback")
     rc, out = run("status")
-    r.ok("status after 023: 13 applied, 36 pending; 022 still reads applied (023 names do not match its marker)",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (36, 13, True))
+    r.ok("status after 023: 13 applied, 37 pending; 022 still reads applied (023 names do not match its marker)",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out), (37, 13, True))
     name = "025_wallet_reservations.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 025 refused while 024 is missing", (rc != 0, "needs 024_wallet_balance_floor_and_append_only_ledger.sql" in out), (True, True))
@@ -770,16 +779,16 @@ def migrate_tool(srv, r):
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 036 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 036: 24 applied, 25 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (25, 24, True, True))
+    r.ok("status after 036: 24 applied, 26 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (26, 24, True, True))
     name = "037_llm_reservation_source_and_subpaisa_carry.sql"
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037: applied and verified", (rc, "applied and verified" in out), (0, True))
     rc, out = run("apply", name, "--confirm", name)
     r.ok("apply 037 again: already applied, nothing done", (rc, "already applied" in out), (0, True))
     rc, out = run("status")
-    r.ok("status after 037: 25 applied, 24 pending; 022 and 023 still read applied",
-         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (24, 25, True, True))
+    r.ok("status after 037: 25 applied, 25 pending; 022 and 023 still read applied",
+         (out.count("NOT applied"), out.count("  applied "), "applied      022" in out, "applied      023" in out), (25, 25, True, True))
     env.pop("MIGRATION_DATABASE_URL")
     rc, out = run("status")
     r.ok("without MIGRATION_DATABASE_URL the tool stops (it never reads .env)", (rc != 0, "MIGRATION_DATABASE_URL" in out), (True, True))
@@ -2618,6 +2627,153 @@ def support_tickets_050(srv, r):
     conn.close()
 
 
+def support_tickets_051(srv, r):
+    """051: additive assignment, priority, and per-admin read tracking for support tickets."""
+    name = "051_support_ticket_management.sql"
+    tk, ms, rd = "public.support_tickets", "public.support_ticket_messages", "public.support_ticket_reads"
+    db = DB_PREFIX + "st051"
+    conn = srv.fresh_db(db)
+    cur = conn.cursor()
+    print("### 1o. Migration 051: support ticket assignment, priority, and per-admin reads")
+    for m in APPLIED:
+        if m == "SEED":
+            cur.execute(SEED_ADMIN)
+            continue
+        rc, err = srv.psql_file(db, MIGRATIONS / m)
+        assert rc == 0, (m, err)
+    cur.execute("INSERT INTO public.profiles (user_id, email, full_name) VALUES ('st51-user', 'u51@example.test', 'U51')")
+    cur.execute("INSERT INTO public.admin_users (id, email, password_hash, role) VALUES "
+                "('11111111-1111-1111-1111-111111111151', 'a1@example.test', 'not-a-hash', 'admin'), "
+                "('22222222-2222-2222-2222-222222222251', 'a2@example.test', 'not-a-hash', 'admin')")
+
+    # Prerequisite guard: refuses before 050.
+    try:
+        cur.execute((MIGRATIONS / name).read_text(encoding="utf-8"))
+        prereq_err = ""
+    except psycopg2.Error as e:
+        prereq_err = str(e)
+        cur.execute("ROLLBACK")
+    rc, _ = srv.psql_file(db, MIGRATIONS / name)
+    r.ok("051 refuses before 050 is applied", (rc != 0, "050_support_tickets.sql" in prereq_err), (True, True))
+
+    rc, err = srv.psql_file(db, MIGRATIONS / "050_support_tickets.sql")
+    assert rc == 0, err
+    # Seed pre-existing 050 ticket and message to verify data preservation and defaults.
+    cur.execute(f"INSERT INTO {tk} (user_id, subject, category) VALUES ('st51-user', 'Pre-existing ticket', 'billing') RETURNING id")
+    existing_tid = cur.fetchone()[0]
+    cur.execute(f"INSERT INTO {ms} (ticket_id, author_type, author_id, body) VALUES ('{existing_tid}', 'customer', 'st51-user', 'Original message')")
+
+    for attempt in (1, 2):
+        rc, err = srv.psql_file(db, MIGRATIONS / name)
+        r.ok(f"051 applies (run {attempt})", (rc, "ERROR" in err), (0, False))
+
+    cur.execute(f"select subject, category, status, priority, assigned_admin_id, assigned_at from {tk} where id = '{existing_tid}'")
+    r.ok("051 preserves pre-existing ticket with default priority='medium' and null assignment",
+         cur.fetchone(),
+         ("Pre-existing ticket", "billing", "open", "medium", None, None))
+    r.ok("051 preserves pre-existing message",
+         one(cur, f"select count(*) from {ms} where ticket_id = '{existing_tid}'"), 1)
+
+    r.ok("051: support_tickets adds exactly assigned_admin_id, assigned_at, priority with expected types/defaults",
+         one(cur, "select string_agg(column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-'), ', ' "
+                  "order by column_name) from information_schema.columns where table_schema = 'public' and table_name = 'support_tickets' "
+                  "and column_name in ('assigned_admin_id', 'assigned_at', 'priority')"),
+         "assigned_admin_id uuid YES -, assigned_at timestamp with time zone YES -, priority text NO 'medium'::text")
+
+    r.ok("051: support_ticket_reads has exact columns and composite PK",
+         (one(cur, "select string_agg(column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '-'), ', ' "
+                   "order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'support_ticket_reads'"),
+          one(cur, "select string_agg(a.attname, ',' order by u.ord) from pg_constraint c "
+                   "cross join lateral unnest(c.conkey) with ordinality as u(attnum, ord) "
+                   "join pg_attribute a on a.attrelid = c.conrelid and a.attnum = u.attnum "
+                   "where c.conrelid = 'public.support_ticket_reads'::regclass and c.contype = 'p'")),
+         ("ticket_id uuid NO -, admin_user_id uuid NO -, last_read_at timestamp with time zone NO now()",
+          "ticket_id,admin_user_id"))
+
+    r.ok("051: foreign keys have correct ON DELETE behavior (SET NULL for assignment, CASCADE for reads)",
+         one(cur, "select string_agg(conrelid::regclass::text || '.' || a.attname || '->' || confrelid::regclass::text || '.' "
+                  "|| fa.attname || ':' || confdeltype::text, ' | ' order by conname) from pg_constraint c "
+                  "join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1] "
+                  "join pg_attribute fa on fa.attrelid = c.confrelid and fa.attnum = c.confkey[1] "
+                  "where c.contype = 'f' and c.conname in ('support_tickets_assigned_admin_id_fkey', "
+                  "'support_ticket_reads_ticket_id_fkey', 'support_ticket_reads_admin_user_id_fkey')"),
+         "support_ticket_reads.admin_user_id->admin_users.id:c | support_ticket_reads.ticket_id->support_tickets.id:c | "
+         "support_tickets.assigned_admin_id->admin_users.id:n")
+
+    r.ok("051: all three new indexes exist",
+         one(cur, "select string_agg(indexname, ',' order by indexname) from pg_indexes where schemaname = 'public' "
+                  "and indexname in ('idx_support_tickets_assigned_status_updated', "
+                  "'idx_support_tickets_priority_status_updated', 'idx_support_ticket_reads_admin')"),
+         "idx_support_ticket_reads_admin,idx_support_tickets_assigned_status_updated,idx_support_tickets_priority_status_updated")
+
+    r.ok("051: RLS enabled (not forced), no policies on support_ticket_reads",
+         one(cur, "select relrowsecurity || ':' || relforcerowsecurity || ':' || (select count(*) from pg_policy where polrelid = c.oid) "
+                  "from pg_class c where oid = 'public.support_ticket_reads'::regclass"),
+         "true:false:0")
+
+    privs = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+    r.ok("051 grants: PUBLIC/anon/authenticated nothing; service_role S/I/U/D on support_ticket_reads",
+         ({role: [p for p in privs if one(cur, f"select has_table_privilege('{role}', '{rd}', '{p}')")]
+           for role in ("anon", "authenticated", "service_role")},
+          one(cur, f"select count(*) from information_schema.role_table_grants where table_schema = 'public' "
+                   f"and table_name = 'support_ticket_reads' and grantee = 'PUBLIC'")),
+         ({"anon": [], "authenticated": [], "service_role": ["SELECT", "INSERT", "UPDATE", "DELETE"]}, 0))
+
+    # Priority constraint checks.
+    r.ok("051: priority accepts low, medium, high, urgent",
+         [as_role(cur, "service_role", f"UPDATE {tk} SET priority = '{p}' WHERE id = '{existing_tid}'")
+          for p in ("low", "medium", "high", "urgent")],
+         ["allowed", "allowed", "allowed", "allowed"])
+    r.ok("051: priority rejects invalid value and NULL",
+         [as_role(cur, "service_role", f"UPDATE {tk} SET priority = 'critical' WHERE id = '{existing_tid}'"),
+          as_role(cur, "service_role", f"UPDATE {tk} SET priority = NULL WHERE id = '{existing_tid}'")],
+         ["CheckViolation", "NotNullViolation"])
+    r.ok("051: anon and authenticated cannot read support_ticket_reads",
+         [as_role(cur, "anon", f"SELECT count(*) FROM {rd}"),
+          as_role(cur, "authenticated", f"SELECT count(*) FROM {rd}")],
+         ["InsufficientPrivilege", "InsufficientPrivilege"])
+
+    # Assignment, ON DELETE SET NULL, and per-admin read isolation.
+    a1, a2 = "11111111-1111-1111-1111-111111111151", "22222222-2222-2222-2222-222222222251"
+    r.ok("051: unknown admin UUID rejected by FK",
+         as_role(cur, "service_role",
+                 f"UPDATE {tk} SET assigned_admin_id = '99999999-9999-9999-9999-999999999999' WHERE id = '{existing_tid}'"),
+         "ForeignKeyViolation")
+    cur.execute("BEGIN")
+    cur.execute("SET LOCAL ROLE service_role")
+    cur.execute(f"UPDATE {tk} SET assigned_admin_id = '{a1}', assigned_at = now(), priority = 'urgent' WHERE id = '{existing_tid}'")
+    cur.execute(f"INSERT INTO {rd} (ticket_id, admin_user_id) VALUES ('{existing_tid}', '{a1}')")
+    cur.execute(f"INSERT INTO {rd} (ticket_id, admin_user_id) VALUES ('{existing_tid}', '{a2}')")
+    cur.execute(f"DELETE FROM {rd} WHERE ticket_id = '{existing_tid}' AND admin_user_id = '{a1}'")
+    r.ok("051: deleting one admin's read row leaves the other admin's read row intact",
+         one(cur, f"select string_agg(admin_user_id::text, ',') from {rd} where ticket_id = '{existing_tid}'"), a2)
+    cur.execute("ROLLBACK")
+
+    cur.execute("BEGIN")
+    cur.execute(f"UPDATE {tk} SET assigned_admin_id = '{a1}', assigned_at = now() WHERE id = '{existing_tid}'")
+    cur.execute(f"INSERT INTO {rd} (ticket_id, admin_user_id) VALUES ('{existing_tid}', '{a1}'), ('{existing_tid}', '{a2}')")
+    cur.execute(f"DELETE FROM public.admin_users WHERE id = '{a1}'")
+    r.ok("051: deleting assigned admin sets assigned_admin_id NULL and cascades only that admin's read row",
+         (one(cur, f"select assigned_admin_id from {tk} where id = '{existing_tid}'"),
+          one(cur, f"select string_agg(admin_user_id::text, ',') from {rd} where ticket_id = '{existing_tid}'")),
+         (None, a2))
+    cur.execute("ROLLBACK")
+
+    # Rollback preserves tickets and messages, then 051 re-applies cleanly.
+    cur.execute(rollback_sql(name, "-- Rollback"))
+    r.ok("051 rollback removes new objects and preserves 050 ticket and message",
+         (one(cur, f"select to_regclass('{rd}') is null"),
+          one(cur, "select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'support_tickets' "
+                   "and column_name in ('assigned_admin_id', 'assigned_at', 'priority')"),
+          one(cur, f"select count(*) from {tk} where id = '{existing_tid}'"),
+          one(cur, f"select count(*) from {ms} where ticket_id = '{existing_tid}'")),
+         (True, 0, 1, 1))
+    rc, err = srv.psql_file(db, MIGRATIONS / name)
+    r.ok("051 re-applies cleanly after rollback", (rc, "ERROR" in err, one(cur, f"select priority from {tk} where id = '{existing_tid}'")),
+         (0, False, "medium"))
+    conn.close()
+
+
 def gpu_014_production_shaped(srv, r):
     print("### 2. Migration 014 on a production-shaped gpu_health_history (ORM-created, as in production)")
     from sqlalchemy import create_engine, text
@@ -2830,6 +2986,131 @@ def pending_on_production_schema(srv, r, dump):
     conn.close()
 
 
+def gpu_bookings_051(srv, r):
+    """051: teams book the company GPU machine; no overlaps, half-hour steps, 30 min to 8 h, 16 h per team per week."""
+    import threading
+    db = DB_PREFIX + "gb051"
+    conn = srv.fresh_db(db)
+    cur = conn.cursor()
+    print("### 1o. Migration 051: GPU bookings")
+    for m in APPLIED + ["051_gpu_bookings.sql", "051_gpu_bookings.sql"]:  # 051 twice: safe to re-run; needs 000 only
+        if m == "SEED":
+            cur.execute(SEED_ADMIN)
+            continue
+        rc, err = srv.psql_file(db, MIGRATIONS / m)
+        assert rc == 0, (m, err)
+    cur.execute("""
+      INSERT INTO public.profiles (user_id, email, full_name) VALUES ('gb-a', 'a@example.test', 'A'), ('gb-b', 'b@example.test', 'B');
+      INSERT INTO public.organizations (id, name) VALUES
+        ('aaaaaaaa-0000-4000-8000-000000000001', 'Team A'), ('bbbbbbbb-0000-4000-8000-000000000002', 'Team B'),
+        ('cccccccc-0000-4000-8000-000000000003', 'Team C');""")
+    A, B, C = ("aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002",
+               "cccccccc-0000-4000-8000-000000000003")
+
+    def book(team, start, end, c=None):
+        """Times are India time (the week boundary is Monday 00:00 IST). Returns the id or the SQLSTATE."""
+        k = c or cur
+        try:
+            k.execute("INSERT INTO public.gpu_bookings (organization_id, booked_by, starts_at, ends_at) VALUES "
+                      "(%s, 'gb-a', %s::timestamp AT TIME ZONE 'Asia/Kolkata', %s::timestamp AT TIME ZONE 'Asia/Kolkata') "
+                      "RETURNING id", (team, start, end))
+            return k.fetchone()[0]
+        except psycopg2.Error as e:
+            return e.pgcode
+
+    # Monday 2027-01-04 to Sunday 2027-01-10 is one week.
+    a1 = book(A, "2027-01-04 10:00", "2027-01-04 14:00")
+    r.ok("051: a free half-hour-aligned slot is booked", isinstance(a1, str) and len(a1) == 36, True)
+    r.ok("051: an overlapping booking by another team is refused", book(B, "2027-01-04 13:30", "2027-01-04 15:00"), "23P01")
+    r.ok("051: a booking that starts when the last one ends is fine", len(book(B, "2027-01-04 14:00", "2027-01-04 15:00")), 36)
+    r.ok("051: start and end must be on :00 or :30", book(B, "2027-01-05 10:15", "2027-01-05 11:15"), "23514")
+    r.ok("051: longer than 8 hours is refused", book(B, "2027-01-05 08:00", "2027-01-05 16:30"), "23514")
+    r.ok("051: end before start is refused", book(B, "2027-01-05 11:00", "2027-01-05 10:00"), "23514")
+
+    # Team A: 4 h used; 8 h + 4 h more reaches exactly 16 h; half an hour more is refused (IXG01).
+    r.ok("051: a team can book up to 16 hours in a week",
+         (len(book(A, "2027-01-06 09:00", "2027-01-06 17:00")), len(book(A, "2027-01-07 09:00", "2027-01-07 13:00"))), (36, 36))
+    r.ok("051: the 17th hour in the same week is refused (IXG01)", book(A, "2027-01-08 09:00", "2027-01-08 09:30"), "IXG01")
+    r.ok("051: the next week starts at Monday 00:00 India time with 16 fresh hours",
+         len(book(A, "2027-01-11 00:00", "2027-01-11 08:00")), 36)
+    r.ok("051: a booking across Sunday midnight counts in both weeks (refused: week 1 is full)",
+         book(A, "2027-01-10 23:00", "2027-01-11 01:00"), "IXG01")
+
+    cur.execute("UPDATE public.gpu_bookings SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'gb-a' WHERE id = %s", (a1,))
+    r.ok("051: cancelling frees the slot for another team", len(book(B, "2027-01-04 10:00", "2027-01-04 12:00")), 36)
+    r.ok("051: cancelling gives the team its hours back", len(book(A, "2027-01-08 09:00", "2027-01-08 13:00")), 36)
+    try:
+        cur.execute("UPDATE public.gpu_bookings SET status = 'cancelled' WHERE id = %s", (a1,))
+        cancel_state = "ok"
+    except psycopg2.Error as e:
+        cancel_state = e.pgcode
+    r.ok("051: 'cancelled' and cancelled_at always go together", cancel_state, "ok")
+    try:
+        cur.execute("UPDATE public.gpu_bookings SET status = 'cancelled' WHERE organization_id = %s AND status = 'booked' "
+                    "AND starts_at = '2027-01-04 14:00'::timestamp AT TIME ZONE 'Asia/Kolkata'", (B,))
+        r.ok("051: a cancellation without cancelled_at is refused", "ok", "23514")
+    except psycopg2.Error as e:
+        r.ok("051: a cancellation without cancelled_at is refused", e.pgcode, "23514")
+
+    b_end = book(B, "2027-01-12 10:00", "2027-01-12 14:00")
+    cur.execute("UPDATE public.gpu_bookings SET ends_at = '2027-01-12 11:30'::timestamp AT TIME ZONE 'Asia/Kolkata', "
+                "ended_early_at = now() WHERE id = %s", (b_end,))
+    r.ok("051: ending early frees the rest of the slot", len(book(C, "2027-01-12 11:30", "2027-01-12 14:00")), 36)
+
+    # Two teams click the same free slot at the same moment: exactly one booking succeeds.
+    got, start = [], threading.Barrier(2)
+
+    def worker(team):
+        with srv.connect(db) as c, c.cursor() as k:
+            start.wait()
+            got.append(book(team, "2027-01-13 10:00", "2027-01-13 12:00", k))
+
+    threads = [threading.Thread(target=worker, args=(t,)) for t in (B, C)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    r.ok("051: two teams booking the same slot at once: exactly one succeeds", sorted(len(g) for g in got), [5, 36])
+
+    # Team C has 2.5 h (14:00 - 11:30 on 12 Jan, plus 0 or 2 h from the race); fill to 15.5 h, then two half-hour bookings race for the last half hour.
+    used = one(cur, "select extract(epoch from sum(ends_at - starts_at)) / 3600 from public.gpu_bookings "
+                    f"where organization_id = '{C}' and status = 'booked'")
+    fill_hours = 15.5 - float(used)
+    day = 14
+    while fill_hours >= 0.5:
+        h = min(8, fill_hours)
+        end = f"2027-01-{day:02d} {int(8 + h):02d}:{'30' if h % 1 else '00'}"
+        assert len(book(C, f"2027-01-{day:02d} 08:00", end)) == 36, end
+        fill_hours -= h
+        day += 1
+    got2, start2 = [], threading.Barrier(2)
+
+    def worker2(hour):
+        with srv.connect(db) as c, c.cursor() as k:
+            start2.wait()
+            got2.append(book(C, f"2027-01-17 {hour:02d}:00", f"2027-01-17 {hour:02d}:30", k))
+
+    threads = [threading.Thread(target=worker2, args=(h,)) for h in (18, 20)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    r.ok("051: two bookings racing for a team's last half hour: exactly one succeeds", sorted(len(g) for g in got2), [5, 36])
+
+    rows_before = one(cur, "select count(*) from public.gpu_bookings")
+    rc, err = srv.psql_file(db, MIGRATIONS / "051_gpu_bookings.sql")
+    r.ok("051: re-applying keeps every booking", (rc, one(cur, "select count(*) from public.gpu_bookings")), (0, rows_before))
+    r.ok("051: browser roles cannot read bookings; service_role can",
+         (as_role(cur, "anon", "select * from public.gpu_bookings"),
+          as_role(cur, "authenticated", "select * from public.gpu_bookings"),
+          as_role(cur, "service_role", "select * from public.gpu_bookings")),
+         ("InsufficientPrivilege", "InsufficientPrivilege", "allowed"))
+    r.ok("051: service_role cannot delete bookings (cancelled ones stay as history)",
+         as_role(cur, "service_role", "delete from public.gpu_bookings"), "InsufficientPrivilege")
+    conn.close()
+    srv.drop_db(db)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, help="use an existing local server on this port instead of a temporary cluster")
@@ -2857,6 +3138,8 @@ def main():
         grants_050_and_marker_038(srv, results)
         coupon_045(srv, results)
         support_tickets_050(srv, results)
+        gpu_bookings_051(srv, results)
+        support_tickets_051(srv, results)
         gpu_014_production_shaped(srv, results)
         gpu_014_from_010(srv, results)
         baseline_noop(srv, results, workdir)
@@ -2864,7 +3147,7 @@ def main():
         pending_on_production_schema(srv, results, args.production_schema_dump)
     finally:
         if not args.keep:
-            for name in ("recovery", "016", "017", "tool", "billing", "res037", "limit042", "cat043", "cap048", "mh049", "g050", "cpn045", "st050", "014", "014b", "noop", "prodcopy"):
+            for name in ("recovery", "016", "017", "tool", "billing", "res037", "limit042", "cat043", "cap048", "mh049", "g050", "cpn045", "st050", "st051", "014", "014b", "noop", "prodcopy"):
                 try:
                     srv.drop_db(DB_PREFIX + name)
                 except psycopg2.Error:

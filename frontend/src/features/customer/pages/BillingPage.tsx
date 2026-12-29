@@ -169,6 +169,7 @@ export default function BillingPage() {
           refresh()
           refreshWallet()
           refreshTxHistory()
+          window.dispatchEvent(new CustomEvent('inferxe_wallet_change'))
         } else if (updated.status === 'failed') {
           setPaytmError(updated.result_message || `Payment ${updated.order_id} failed. No funds were added.`)
           setPaytmNotice(null)
@@ -289,6 +290,7 @@ export default function BillingPage() {
       refresh()
       wallet.refresh()
       txHistory.refresh()
+      window.dispatchEvent(new CustomEvent('inferxe_wallet_change'))
     } catch (err) {
       setAddError(err instanceof CustomerApiError ? err.message : 'The money could not be added. Please try again.')
     } finally {
@@ -324,6 +326,7 @@ export default function BillingPage() {
     refresh()
     wallet.refresh()
     txHistory.refresh()
+    window.dispatchEvent(new CustomEvent('inferxe_wallet_change'))
     void loadGatewayState()
   }
 

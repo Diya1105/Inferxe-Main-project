@@ -276,6 +276,173 @@ describe('AdminSupportTickets', () => {
     await act(async () => retryBtn.click())
     await flushUi()
 
-    expect(host.textContent).toContain('No support tickets have been submitted yet.')
+    expect(host.textContent).toContain('No support tickets match this view yet.')
+  })
+
+  it('displays priority badges, assignee labels, unread dot, and marks ticket read on open', async () => {
+    const unreadTicket: AdminSupportTicket = {
+      ...TICKET_1,
+      priority: 'urgent',
+      assigned_admin_id: 'admin-a',
+      assignee: { id: 'admin-a', email: 'ops@inferxe.com', role: 'admin' },
+      unread: true,
+    }
+    const readTicket: AdminSupportTicket = {
+      ...TICKET_2,
+      priority: 'low',
+      assigned_admin_id: null,
+      assignee: null,
+      unread: false,
+    }
+    const readCalls: string[] = []
+    let eventFired = 0
+    const onNotifChange = () => { eventFired += 1 }
+    window.addEventListener('inferxe_notifications_change', onNotifChange)
+
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url === '/api/admin/support-tickets/assignees') {
+        return jsonResponse(200, { ok: true, assignees: [{ id: 'admin-a', email: 'ops@inferxe.com', role: 'admin' }] })
+      }
+      if (url === '/api/admin/support-tickets' && method === 'GET') {
+        return jsonResponse(200, { ok: true, tickets: [unreadTicket, readTicket], unread_count: 1 })
+      }
+      if (url === `/api/admin/support-tickets/${unreadTicket.id}` && method === 'GET') {
+        return jsonResponse(200, { ok: true, ticket: { ...unreadTicket, unread: false }, messages: [] })
+      }
+      if (url === `/api/admin/support-tickets/${unreadTicket.id}/read` && method === 'POST') {
+        readCalls.push(url)
+        return jsonResponse(200, { ok: true, ticket_id: unreadTicket.id, last_read_at: '2026-12-25T10:00:00Z' })
+      }
+      return jsonResponse(404, { ok: false })
+    })
+
+    try {
+      await act(async () => {
+        root!.render(
+          <MemoryRouter>
+            <AdminSupportTickets />
+          </MemoryRouter>,
+        )
+      })
+      await flushUi()
+
+      expect(host.querySelector(`[data-testid="priority-badge-${unreadTicket.id}"]`)?.textContent).toBe('Urgent')
+      expect(host.querySelector(`[data-testid="priority-badge-${readTicket.id}"]`)?.textContent).toBe('Low')
+      expect(host.textContent).toContain('ops@inferxe.com')
+      expect(host.textContent).toContain('Unassigned')
+      expect(host.querySelector(`[data-testid="unread-dot-${unreadTicket.id}"]`)).not.toBeNull()
+      expect(host.querySelector(`[data-testid="unread-dot-${readTicket.id}"]`)).toBeNull()
+      expect(host.querySelector('[data-testid="support-unread-kpi"]')?.textContent).toBe('1')
+
+      // Click unread ticket -> marks read, clears dot, decrements KPI, dispatches shell event.
+      const rowBtn = host.querySelector(`[data-unread="true"]`) as HTMLButtonElement
+      await act(async () => rowBtn.click())
+      await flushUi()
+
+      expect(readCalls).toEqual([`/api/admin/support-tickets/${unreadTicket.id}/read`])
+      expect(host.querySelector(`[data-testid="unread-dot-${unreadTicket.id}"]`)).toBeNull()
+      expect(host.querySelector('[data-testid="support-unread-kpi"]')?.textContent).toBe('0')
+      expect(eventFired).toBeGreaterThanOrEqual(1)
+    } finally {
+      window.removeEventListener('inferxe_notifications_change', onNotifChange)
+    }
+  })
+
+  it('sends priority, assigned, and sort query params and handles PATCH, 409 conflict, 403, and MIGRATION_051_REQUIRED', async () => {
+    const requestedUrls: string[] = []
+    const patches: unknown[] = []
+    let nextPatchStatus = 200
+    let fail051 = false
+
+    const baseTicket: AdminSupportTicket = {
+      ...TICKET_1,
+      priority: 'medium',
+      assigned_admin_id: null,
+      assignee: null,
+      unread: false,
+    }
+
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = (init?.method || 'GET').toUpperCase()
+      requestedUrls.push(`${method} ${url}`)
+      if (url === '/api/admin/support-tickets/assignees') {
+        return jsonResponse(200, { ok: true, assignees: [{ id: 'admin-b', email: 'lead@inferxe.com', role: 'superadmin' }] })
+      }
+      if (url.startsWith('/api/admin/support-tickets?') || (url === '/api/admin/support-tickets' && method === 'GET')) {
+        if (fail051) {
+          return jsonResponse(409, { ok: false, code: 'MIGRATION_051_REQUIRED', error: 'Needs migration 051.' })
+        }
+        return jsonResponse(200, { ok: true, tickets: [baseTicket], unread_count: 0 })
+      }
+      if (url === `/api/admin/support-tickets/${baseTicket.id}` && method === 'GET') {
+        return jsonResponse(200, { ok: true, ticket: baseTicket, messages: [] })
+      }
+      if (url === `/api/admin/support-tickets/${baseTicket.id}` && method === 'PATCH') {
+        const body = init?.body ? JSON.parse(String(init.body)) : {}
+        patches.push(body)
+        if (nextPatchStatus === 409) {
+          return jsonResponse(409, { ok: false, code: 'ASSIGNMENT_CONFLICT', error: 'Changed by another admin.' })
+        }
+        if (nextPatchStatus === 403) {
+          return jsonResponse(403, { ok: false, error: 'Forbidden' })
+        }
+        return jsonResponse(200, { ok: true, ticket: { ...baseTicket, ...body } })
+      }
+      return jsonResponse(404, { ok: false })
+    })
+
+    await act(async () => {
+      root!.render(
+        <MemoryRouter>
+          <AdminSupportTickets />
+        </MemoryRouter>,
+      )
+    })
+    await flushUi()
+
+    const changeSelect = async (ariaLabel: string, value: string) => {
+      const sel = host.querySelector(`select[aria-label="${ariaLabel}"]`) as HTMLSelectElement
+      expect(sel).toBeTruthy()
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!
+        setter.call(sel, value)
+        sel.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await flushUi()
+    }
+
+    await changeSelect('Filter tickets by priority', 'urgent')
+    await changeSelect('Filter tickets by assignee', 'me')
+    await changeSelect('Sort tickets', 'priority_desc')
+
+    expect(requestedUrls.some((u) => u.includes('priority=urgent') && u.includes('assigned=me') && u.includes('sort=priority_desc'))).toBe(true)
+
+    // Open ticket and test priority + assignee PATCH
+    const row = host.querySelector('[role="listitem"]') as HTMLButtonElement
+    await act(async () => row.click())
+    await flushUi()
+
+    await changeSelect('Update ticket priority', 'high')
+    expect(patches[0]).toEqual({ priority: 'high' })
+
+    // 409 conflict
+    nextPatchStatus = 409
+    await changeSelect('Assign ticket to administrator', 'admin-b')
+    expect(host.textContent).toContain('Changed by another admin.')
+
+    // 403 forbidden
+    nextPatchStatus = 403
+    await changeSelect('Assign ticket to administrator', 'admin-b')
+    expect(host.textContent).toContain('You do not have permission to update this ticket.')
+
+    // MIGRATION_051_REQUIRED banner
+    fail051 = true
+    const refreshBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Refresh')) as HTMLButtonElement
+    await act(async () => refreshBtn.click())
+    await flushUi()
+    expect(host.querySelector('[data-testid="migration-051-banner"]')).not.toBeNull()
   })
 })

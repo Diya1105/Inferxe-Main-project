@@ -54,6 +54,7 @@ import {
   toUiNotification,
   type AdminUiNotification,
 } from '../../lib/adminNotificationService'
+import { fetchAdminSupportUnreadCount } from '../../lib/adminSupportService'
 import { ADMIN_PROVIDER_NAV } from './adminProviderNav'
 
 export function preloadRoute(_path: string) {}
@@ -148,14 +149,16 @@ export function AdminShell() {
   // Live Notifications State (Synchronized with backend notifications API)
   const [liveNotifs, setLiveNotifs] = useState<AdminUiNotification[]>([])
   const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0)
+  const [unreadSupportCount, setUnreadSupportCount] = useState<number>(0)
   const [notifLoading, setNotifLoading] = useState<boolean>(false)
   const [isMarkingAllRead, setIsMarkingAllRead] = useState<boolean>(false)
 
   const syncNotifs = useCallback(async () => {
     try {
-      const [notifsRes, countRes] = await Promise.all([
+      const [notifsRes, countRes, supportRes] = await Promise.all([
         fetchAdminNotifications({ limit: 10 }),
         fetchAdminUnreadCount(),
+        fetchAdminSupportUnreadCount(),
       ])
       if (notifsRes.ok && notifsRes.data) {
         setLiveNotifs(notifsRes.data.items.map(toUiNotification))
@@ -164,6 +167,9 @@ export function AdminShell() {
         setUnreadNotifCount(countRes.unreadCount)
       } else if (notifsRes.ok && notifsRes.data) {
         setUnreadNotifCount(notifsRes.data.unread_count)
+      }
+      if (supportRes.ok) {
+        setUnreadSupportCount(supportRes.unreadCount)
       }
     } catch {
       /* Keep existing state on transient network failures */
@@ -584,14 +590,22 @@ export function AdminShell() {
                   {group.items.map((item) => {
                     const active = isItemActive(item)
                     const key = `${group.title}:${item.label}`
+                    const isSupportItem = item.to === '/dashboard/support'
+                    const badgeCount = isSupportItem ? unreadSupportCount : 0
+                    const itemAriaLabel =
+                      showRail && badgeCount > 0
+                        ? `${item.label} (${badgeCount} unread)`
+                        : showRail
+                          ? item.label
+                          : undefined
                     return (
                       <Link
                         key={key}
                         to={item.to}
                         className="cx-nav__item"
                         aria-current={active ? 'page' : undefined}
-                        aria-label={showRail ? item.label : undefined}
-                        {...railTip(item.label)}
+                        aria-label={itemAriaLabel}
+                        {...railTip(badgeCount > 0 ? `${item.label} (${badgeCount} unread)` : item.label)}
                         onClick={closeNav}
                         onMouseEnter={() => setHoveredNav(key)}
                       >
@@ -611,6 +625,44 @@ export function AdminShell() {
                         </AnimatePresence>
                         <item.icon size={18} strokeWidth={1.9} aria-hidden="true" />
                         <span className="cx-nav__text">{item.label}</span>
+                        {badgeCount > 0 && !showRail && (
+                          <span
+                            data-testid="sidebar-support-unread-badge"
+                            aria-label={`${badgeCount} unread support tickets`}
+                            style={{
+                              marginLeft: 'auto',
+                              minWidth: 20,
+                              height: 20,
+                              padding: '0 6px',
+                              borderRadius: 999,
+                              background: '#10b981',
+                              color: '#042f2e',
+                              fontSize: '0.7rem',
+                              fontWeight: 700,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              lineHeight: 1,
+                            }}
+                          >
+                            {badgeCount > 99 ? '99+' : badgeCount}
+                          </span>
+                        )}
+                        {badgeCount > 0 && showRail && (
+                          <span
+                            data-testid="sidebar-support-unread-dot"
+                            aria-hidden="true"
+                            style={{
+                              position: 'absolute',
+                              top: 6,
+                              right: 8,
+                              width: 7,
+                              height: 7,
+                              borderRadius: '50%',
+                              background: '#10b981',
+                            }}
+                          />
+                        )}
                       </Link>
                     )
                   })}

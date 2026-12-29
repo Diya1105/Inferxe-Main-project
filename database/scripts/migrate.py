@@ -267,6 +267,22 @@ PENDING = {
         "and to_regclass('public.idx_support_ticket_messages_ticket_created') is not null "
         "and exists (select 1 from pg_trigger where tgname = 'trg_support_tickets_updated_at' and not tgisinternal)",
         [], "NOT yet approved (LLM portal support tickets)"),
+    "051_gpu_bookings.sql": (
+        # One transaction: the trigger exists only if the whole file committed.
+        "select to_regclass('public.gpu_bookings') is not null "
+        "and exists (select 1 from pg_trigger where tgname = 'gpu_bookings_weekly_limit' and not tgisinternal)",
+        [], "NOT yet approved (team GPU booking)"),
+    "051_support_ticket_management.sql": (
+        # One transaction: new columns, constraints, reads table, and last index exist only if committed.
+        "select to_regclass('public.support_ticket_reads') is not null "
+        "and to_regclass('public.idx_support_ticket_reads_admin') is not null "
+        "and to_regclass('public.idx_support_tickets_assigned_status_updated') is not null "
+        "and to_regclass('public.idx_support_tickets_priority_status_updated') is not null "
+        "and exists (select 1 from pg_constraint where conrelid = 'public.support_tickets'::regclass "
+        "and conname = 'support_tickets_assigned_admin_id_fkey') "
+        "and exists (select 1 from pg_constraint where conrelid = 'public.support_tickets'::regclass "
+        "and conname = 'support_tickets_priority_check')",
+        ["050_support_tickets.sql"], "NOT yet approved (support ticket assignment, priority, and read tracking)"),
 }
 # Every dependency must itself be registered, or `apply` could never see it applied.
 _UNREGISTERED = sorted({d for _m, deps, _w in PENDING.values() for d in deps} - set(PENDING))
@@ -343,6 +359,8 @@ NEEDED_BY = {
                                                             "UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER are revoked",
     "050_support_tickets.sql": "LLM portal Support page: customer support tickets and replies (nothing writes them "
                                "until the support API ships)",
+    "051_gpu_bookings.sql": "team GPU booking: teams book time slots on the company's own GPU machine (nothing "
+                            "writes bookings until the booking API ships; docs/proposals/team-gpu-booking.md)",
 }
 
 

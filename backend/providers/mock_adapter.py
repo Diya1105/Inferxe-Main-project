@@ -498,40 +498,40 @@ class MockGpuProvider(BaseGpuProvider):
                     provider_id=self.provider_id,
                 )
 
-        provider_id_str = f"mock-inst-{uuid.uuid4().hex[:12]}"
-        now = datetime.now(timezone.utc)
-        mock_ip = f"10.244.{hash(provider_id_str) % 250 + 1}.42"
+            provider_id_str = f"mock-inst-{uuid.uuid4().hex[:12]}"
+            now = datetime.now(timezone.utc)
+            mock_ip = f"10.244.{hash(provider_id_str) % 250 + 1}.42"
 
-        handle = InstanceHandle(
-            instance_id=f"inst-{uuid.uuid4().hex[:12]}",
-            provider_instance_id=provider_id_str,
-            provider_id=self.provider_id,
-            gpu_id=request.gpu_id,
-            status=InstanceStatusEnum.RUNNING,
-            host_ip=mock_ip,
-            ssh_port=2222,
-            ssh_username="ubuntu",
-            service_url=f"http://{mock_ip}:8000/v1",
-            port_mappings={p.container_port: self.MOCK_PUBLIC_PORT_BASE + i for i, p in enumerate(request.service_ports)},
-            created_at=now,
-            hourly_price_inr=offering.hourly_price_inr,
-            hourly_price_usd=offering.hourly_price_usd,
-            original_price=offering.original_price,
-            original_currency=offering.original_currency,
-            data_source="mock",
-        )
+            handle = InstanceHandle(
+                instance_id=f"inst-{uuid.uuid4().hex[:12]}",
+                provider_instance_id=provider_id_str,
+                provider_id=self.provider_id,
+                gpu_id=request.gpu_id,
+                status=InstanceStatusEnum.RUNNING,
+                host_ip=mock_ip,
+                ssh_port=2222,
+                ssh_username="ubuntu",
+                service_url=f"http://{mock_ip}:8000/v1",
+                port_mappings={p.container_port: self.MOCK_PUBLIC_PORT_BASE + i for i, p in enumerate(request.service_ports)},
+                created_at=now,
+                hourly_price_inr=offering.hourly_price_inr,
+                hourly_price_usd=offering.hourly_price_usd,
+                original_price=offering.original_price,
+                original_currency=offering.original_currency,
+                data_source="mock",
+            )
 
-        self._instances[provider_id_str] = handle
-        self._deployment_index[request.deployment_id] = provider_id_str
-        self._start_times[provider_id_str] = time.time()
-        self.authorized_keys[provider_id_str] = list(request.ssh_public_keys)
-        self.containers[provider_id_str] = {
-            "image": request.container_image,
-            "env_vars": dict(request.env_vars),
-            "service_ports": [p.model_copy() for p in request.service_ports],
-        }
-        self._persist_state()
-        return handle
+            self._instances[provider_id_str] = handle
+            self._deployment_index[request.deployment_id] = provider_id_str
+            self._start_times[provider_id_str] = time.time()
+            self.authorized_keys[provider_id_str] = list(request.ssh_public_keys)
+            self.containers[provider_id_str] = {
+                "image": request.container_image,
+                "env_vars": dict(request.env_vars),
+                "service_ports": [p.model_copy() for p in request.service_ports],
+            }
+            self._persist_state()
+            return handle
 
     async def list_instances(self) -> List[InstanceStatus]:
         self._load_state()
