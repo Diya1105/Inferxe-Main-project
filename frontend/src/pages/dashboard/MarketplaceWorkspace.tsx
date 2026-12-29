@@ -3868,6 +3868,31 @@ type ToastNotice = {
 
                 {(() => {
                   const selectedGpu = listings.find((l) => l.id === checkoutGpuId) || listings[0]
+                  if (!selectedGpu) {
+                    if (listingsLoad.status === 'loading') {
+                      return (
+                        <div className="mw-info-box" role="status" style={{ margin: 18 }}>
+                          <span>Loading GPU listings…</span>
+                        </div>
+                      )
+                    }
+                    if (listingsLoad.status === 'error') {
+                      return (
+                        <div role="alert" className="dash-pwd-alert dash-pwd-alert--error" style={{ margin: 18 }}>
+                          <span>Could not load GPU listings: {listingsLoad.error}</span>
+                          <button type="button" className="mw-secondary" onClick={() => void loadListings()} style={{ marginLeft: 'auto' }}>
+                            Retry
+                          </button>
+                        </div>
+                      )
+                    }
+                    return (
+                      <div className="mw-empty">
+                        <h3>No GPU listings yet</h3>
+                        <p>There is nothing to check out until a GPU listing is added.</p>
+                      </div>
+                    )
+                  }
                   const baseCost = selectedGpu.price * checkoutDuration
                   let discount = 0
                   if (appliedCoupon?.percent) discount = Math.round((baseCost * appliedCoupon.percent) / 100)

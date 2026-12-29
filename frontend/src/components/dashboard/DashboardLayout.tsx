@@ -21,7 +21,7 @@ import {
   Menu,
   Server,
   Settings,
-  TrendingUp, Target, ArrowUpDown, Send,
+  TrendingUp, Target, Send,
   PieChart, Database, Calendar, Check,
   User,
   Users,
@@ -578,7 +578,6 @@ export function DashboardLayout({
       items: [
         { label: 'Overview', to: '/dashboard/customer?tab=overview', icon: LayoutDashboard },
         { label: 'Cards', to: '/dashboard/customer?tab=cards', icon: CreditCard },
-        { label: 'Payments', to: '/dashboard/checkout', icon: ArrowUpDown, badge: '1', badgeType: 'count' },
         { label: 'Insights', to: '/dashboard/customer', icon: TrendingUp },
         { label: 'Budgets', to: '/dashboard/customer?tab=budgets', icon: BarChart3, badge: '2', badgeType: 'count' },
         { label: 'Goals', to: '/dashboard/customer?tab=goals', icon: Target },
