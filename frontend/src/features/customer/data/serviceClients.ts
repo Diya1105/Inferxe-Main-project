@@ -457,6 +457,14 @@ export async function fetchGpuDeployments(signal?: AbortSignal): Promise<GpuDepl
   return body.deployments
 }
 
+export async function fetchGpuOrders(signal?: AbortSignal): Promise<Record<string, unknown>[]> {
+  const body = await customerRequest<{ orders?: Record<string, unknown>[] }>('/api/v1/gpu/orders', { signal })
+  if (!Array.isArray(body.orders)) {
+    throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
+  }
+  return body.orders
+}
+
 export async function quoteGpuDeployment(
   payload: GpuDeploymentQuotePayload,
   signal?: AbortSignal,

@@ -727,6 +727,26 @@ def gpu_admin_analytics(period: str = "24h") -> Dict[str, Any]:
     }
 
 
+@router.get("/gpu/orders", summary="List authenticated customer's GPU orders from PostgreSQL")
+def list_gpu_orders(user_id: str = Depends(require_cognito_user)) -> Dict[str, Any]:
+    from sqlalchemy import text
+
+    engine = getattr(get_deployment_repository(), "_engine", None)
+    if engine is None:
+        return {"orders": []}
+    with engine.connect() as conn:
+        res = conn.execute(
+            text(
+                "SELECT id, order_number, user_id, deployment_id, item_name, provider_name, "
+                "order_date, duration_minutes, total_cost, currency, status, details, created_at, updated_at "
+                "FROM public.orders WHERE user_id = :uid ORDER BY created_at DESC LIMIT 200"
+            ),
+            {"uid": user_id},
+        )
+        rows = [dict(r._mapping) for r in res]
+    return {"orders": rows}
+
+
 # Shared HTTP client for health checks to avoid creating a new TCP/TLS
 # connection on every probe. Created lazily on first use and closed in
 # the FastAPI lifespan shutdown.

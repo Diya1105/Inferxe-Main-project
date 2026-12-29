@@ -29,7 +29,8 @@ import {
   selectOrders,
   type OrderView,
 } from '../data/marketplace'
-import { updateOrderStatus, type OrderRefundResult } from '../data/serviceClients'
+import { fetchGpuOrders, updateOrderStatus, type OrderRefundResult } from '../data/serviceClients'
+import { useAsyncResource, useRefreshWhenVisible } from '../data/useAsyncResource'
 import { useCustomerWorkspace } from '../data/WorkspaceContext'
 import { getSection } from '../navigation'
 import { ConfirmDialog, Dialog } from '../ui/Dialog'
@@ -104,12 +105,18 @@ export default function OrdersPage() {
   const section = getSection('orders')
   usePageMeta(section.label, section.description)
   const { state, workspace, refresh } = useCustomerWorkspace()
+  const gpuOrders = useAsyncResource(fetchGpuOrders, { cacheKey: 'gpu-orders' })
+  useRefreshWhenVisible(gpuOrders.refresh)
 
   // Selected records
   const allOrders = useMemo(() => {
+    const live = gpuOrders.state.data ?? []
+    if (live.length > 0) {
+      return selectOrders({ ...(workspace ?? {}), orders: live } as Parameters<typeof selectOrders>[0])
+    }
     if (!workspace) return []
     return selectOrders(workspace)
-  }, [workspace])
+  }, [gpuOrders.state.data, workspace])
 
   // Filter & Search states
   const [activeTab, setActiveTab] = useState<OrderTab>('all')
