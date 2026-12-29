@@ -125,6 +125,7 @@ const store = {
   saved_llm_models: [],
   support_tickets: [],
   support_ticket_messages: [],
+  support_ticket_reads: [],
   deployments: [],
   deployment_events: [],
   orders: [
@@ -407,14 +408,46 @@ function orderRows(rows, searchParams) {
   })
 }
 
-// Migration 050 (support_tickets, support_ticket_messages): the same checks the database enforces, answered the way
-// PostgREST answers them (400 for 23502/23514, 409 for 23503), so the API sees the same errors locally.
-const SUPPORT_TICKET_COLUMNS = ['id', 'user_id', 'portal', 'subject', 'category', 'status', 'created_at', 'updated_at']
+// Migration 050 + 051 (support_tickets, support_ticket_messages, support_ticket_reads): the same checks the database
+// enforces, answered the way PostgREST answers them (400 for 23502/23514, 409 for 23503), so the API sees the same errors.
+const SUPPORT_TICKET_COLUMNS = [
+  'id', 'user_id', 'portal', 'subject', 'category', 'status',
+  'priority', 'assigned_admin_id', 'assigned_at',
+  'created_at', 'updated_at',
+]
 const SUPPORT_MESSAGE_COLUMNS = ['id', 'ticket_id', 'author_type', 'author_id', 'body', 'created_at']
+const SUPPORT_READ_COLUMNS = ['ticket_id', 'admin_user_id', 'last_read_at']
 const SUPPORT_CATEGORIES = new Set(['billing', 'api_keys', 'models', 'playground', 'account', 'other'])
 const SUPPORT_STATUSES = new Set(['open', 'in_progress', 'resolved', 'closed'])
+const SUPPORT_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent'])
 const SUPPORT_AUTHOR_TYPES = new Set(['customer', 'admin'])
 const charLength = (value) => [...String(value)].length // PostgreSQL length() counts characters, not UTF-16 units
+
+function parseInValues(raw) {
+  const inner = raw.slice(4, -1)
+  if (!inner) return []
+  return inner.split(',').map((part) => {
+    const trimmed = part.trim()
+    return trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed.slice(1, -1) : trimmed
+  })
+}
+
+function filterSupportRows(rows, searchParams) {
+  const checks = []
+  for (const [column, raw] of searchParams.entries()) {
+    if (RESERVED_QUERY_PARAMS.has(column)) continue
+    if (raw.startsWith('eq.')) {
+      const value = raw.slice(3)
+      checks.push((row) => String(row[column] ?? '') === value)
+    } else if (raw === 'is.null') {
+      checks.push((row) => row[column] === null || row[column] === undefined)
+    } else if (raw.startsWith('in.(') && raw.endsWith(')')) {
+      const wanted = new Set(parseInValues(raw))
+      checks.push((row) => wanted.has(String(row[column] ?? '')))
+    }
+  }
+  return rows.filter((row) => checks.every((fn) => fn(row)))
+}
 
 function pickColumns(body, columns) {
   return Object.fromEntries(columns.filter((c) => Object.hasOwn(body, c)).map((c) => [c, body[c]]))
@@ -429,15 +462,31 @@ function supportRowError(row, required, checks) {
 }
 
 function supportTicketError(row) {
-  const error = supportRowError(row, ['user_id', 'portal', 'subject', 'category', 'status'], [
+  const error = supportRowError(row, ['user_id', 'portal', 'subject', 'category', 'status', 'priority'], [
     ['support_tickets_portal_check', (r) => r.portal === 'llm'],
     ['support_tickets_subject_check', (r) => charLength(r.subject) >= 3 && charLength(r.subject) <= 200],
     ['support_tickets_category_check', (r) => SUPPORT_CATEGORIES.has(r.category)],
     ['support_tickets_status_check', (r) => SUPPORT_STATUSES.has(r.status)],
+    ['support_tickets_priority_check', (r) => SUPPORT_PRIORITIES.has(r.priority)],
   ])
   if (error) return error
   if (!store.profiles.has(String(row.user_id))) {
     return { status: 409, code: '23503', message: 'insert or update on table "support_tickets" violates foreign key constraint "support_tickets_user_id_fkey"' }
+  }
+  if (row.assigned_admin_id !== null && row.assigned_admin_id !== undefined && !store.admin_users.has(String(row.assigned_admin_id))) {
+    return { status: 409, code: '23503', message: 'insert or update on table "support_tickets" violates foreign key constraint "support_tickets_assigned_admin_id_fkey"' }
+  }
+  return null
+}
+
+function supportReadError(row) {
+  const error = supportRowError(row, ['ticket_id', 'admin_user_id', 'last_read_at'], [])
+  if (error) return error
+  if (!store.support_tickets.some((t) => t.id === row.ticket_id)) {
+    return { status: 409, code: '23503', message: 'insert or update on table "support_ticket_reads" violates foreign key constraint "support_ticket_reads_ticket_id_fkey"' }
+  }
+  if (!store.admin_users.has(String(row.admin_user_id))) {
+    return { status: 409, code: '23503', message: 'insert or update on table "support_ticket_reads" violates foreign key constraint "support_ticket_reads_admin_user_id_fkey"' }
   }
   return null
 }
@@ -590,17 +639,29 @@ export function createMockSupabaseMiddleware() {
         if (eqEmail) {
           matched = matched.filter((a) => (a.email || '').toLowerCase() === eqEmail)
         }
-        if (eqId) {
+        if (eqId && !eqId.startsWith('in.(')) {
           matched = matched.filter((a) => a.id === eqId)
         }
+        const rawId = searchParams.get('id') || ''
+        if (rawId.startsWith('in.(') && rawId.endsWith(')')) {
+          const wanted = new Set(parseInValues(rawId))
+          matched = matched.filter((a) => wanted.has(String(a.id)))
+        }
+        const eqActive = searchParams.get('is_active')
+        if (eqActive && eqActive.startsWith('eq.')) {
+          const wantActive = eqActive.slice(3) === 'true'
+          matched = matched.filter((a) => Boolean(a.is_active) === wantActive)
+        }
+        matched = orderRows(matched, searchParams)
+        const projected = projectColumns(matched, searchParams)
 
         if (isSingleObject) {
-          if (matched.length === 0) {
+          if (projected.length === 0) {
             return sendResponse(res, 200, null)
           }
-          return sendResponse(res, 200, matched[0])
+          return sendResponse(res, 200, projected[0])
         }
-        return sendResponse(res, 200, matched)
+        return sendResponse(res, 200, projected)
       }
 
       if (req.method === 'PATCH') {
@@ -1205,13 +1266,15 @@ export function createMockSupabaseMiddleware() {
     // update (its trigger); deleting a ticket deletes its messages (ON DELETE CASCADE).
     if (table === 'support_tickets') {
       if (req.method === 'GET') {
-        const rows = orderRows(filterByEq(store.support_tickets, searchParams), searchParams)
+        const rows = orderRows(filterSupportRows(store.support_tickets, searchParams), searchParams)
         return sendRows(res, projectColumns(rows, searchParams), isSingleObject)
       }
       if (req.method === 'POST') {
         const now = new Date().toISOString()
         const row = {
-          id: crypto.randomUUID(), portal: 'llm', status: 'open', created_at: now, updated_at: now,
+          id: crypto.randomUUID(), portal: 'llm', status: 'open',
+          priority: 'medium', assigned_admin_id: null, assigned_at: null,
+          created_at: now, updated_at: now,
           ...pickColumns(extractItemBody(await readJson(req)), SUPPORT_TICKET_COLUMNS),
         }
         const error = supportTicketError(row)
@@ -1222,8 +1285,10 @@ export function createMockSupabaseMiddleware() {
       if (req.method === 'PATCH') {
         if (!hasEqFilter(searchParams)) return sendResponse(res, 400, { code: '21000', message: 'UPDATE requires a filter' })
         const changes = pickColumns(await readJson(req), SUPPORT_TICKET_COLUMNS)
-        const matched = filterByEq(store.support_tickets, searchParams)
         const now = new Date().toISOString()
+        // Match PostgreSQL timestamptz input literal 'now' for DB-generated assigned_at.
+        if (changes.assigned_at === 'now') changes.assigned_at = now
+        const matched = filterSupportRows(store.support_tickets, searchParams)
         const updated = matched.map((row) => ({ ...row, ...changes, updated_at: now }))
         // One statement: if any row fails a check, none changes.
         for (const row of updated) {
@@ -1235,10 +1300,11 @@ export function createMockSupabaseMiddleware() {
       }
       if (req.method === 'DELETE') {
         if (!hasEqFilter(searchParams)) return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a filter' })
-        const doomed = new Set(filterByEq(store.support_tickets, searchParams))
+        const doomed = new Set(filterSupportRows(store.support_tickets, searchParams))
         const doomedIds = new Set([...doomed].map((t) => t.id))
         store.support_tickets = store.support_tickets.filter((t) => !doomed.has(t))
         store.support_ticket_messages = store.support_ticket_messages.filter((m) => !doomedIds.has(m.ticket_id))
+        store.support_ticket_reads = store.support_ticket_reads.filter((r) => !doomedIds.has(r.ticket_id))
         return sendResponse(res, 200, [])
       }
     }
@@ -1246,7 +1312,7 @@ export function createMockSupabaseMiddleware() {
     // SUPPORT TICKET MESSAGES (migration 050): insert and read only, as service_role's grants allow.
     if (table === 'support_ticket_messages') {
       if (req.method === 'GET') {
-        const rows = orderRows(filterByEq(store.support_ticket_messages, searchParams), searchParams)
+        const rows = orderRows(filterSupportRows(store.support_ticket_messages, searchParams), searchParams)
         return sendRows(res, projectColumns(rows, searchParams), isSingleObject)
       }
       if (req.method === 'POST') {
@@ -1261,6 +1327,49 @@ export function createMockSupabaseMiddleware() {
       }
       if (req.method === 'PATCH' || req.method === 'DELETE') {
         return sendResponse(res, 403, { code: '42501', message: 'permission denied for table support_ticket_messages' })
+      }
+    }
+
+    // SUPPORT TICKET READS (migration 051): per-admin read tracking with composite PK (ticket_id, admin_user_id).
+    if (table === 'support_ticket_reads') {
+      if (req.method === 'GET') {
+        const rows = orderRows(filterSupportRows(store.support_ticket_reads, searchParams), searchParams)
+        return sendRows(res, projectColumns(rows, searchParams), isSingleObject)
+      }
+      if (req.method === 'POST') {
+        const row = {
+          last_read_at: new Date().toISOString(),
+          ...pickColumns(extractItemBody(await readJson(req)), SUPPORT_READ_COLUMNS),
+        }
+        const error = supportReadError(row)
+        if (error) return sendResponse(res, error.status, { code: error.code, message: error.message, details: null, hint: null })
+        const prefer = String(req.headers.prefer || '')
+        const onConflict = searchParams.get('on_conflict') || ''
+        const existingIdx = store.support_ticket_reads.findIndex(
+          (r) => r.ticket_id === row.ticket_id && r.admin_user_id === row.admin_user_id,
+        )
+        if (existingIdx >= 0) {
+          if (prefer.includes('resolution=merge-duplicates') || onConflict.includes('ticket_id')) {
+            Object.assign(store.support_ticket_reads[existingIdx], row)
+            return sendRows(res, projectColumns([store.support_ticket_reads[existingIdx]], searchParams), isSingleObject, 200)
+          }
+          return sendResponse(res, 409, { code: '23505', message: 'duplicate key value violates unique constraint "support_ticket_reads_pkey"' })
+        }
+        store.support_ticket_reads.push(row)
+        return sendRows(res, projectColumns([row], searchParams), isSingleObject, 201)
+      }
+      if (req.method === 'PATCH') {
+        if (!hasEqFilter(searchParams)) return sendResponse(res, 400, { code: '21000', message: 'UPDATE requires a filter' })
+        const changes = pickColumns(await readJson(req), SUPPORT_READ_COLUMNS)
+        const matched = filterSupportRows(store.support_ticket_reads, searchParams)
+        matched.forEach((row) => Object.assign(row, changes))
+        return sendRows(res, projectColumns(matched, searchParams), isSingleObject)
+      }
+      if (req.method === 'DELETE') {
+        if (!hasEqFilter(searchParams)) return sendResponse(res, 400, { code: '21000', message: 'DELETE requires a filter' })
+        const doomed = new Set(filterSupportRows(store.support_ticket_reads, searchParams))
+        store.support_ticket_reads = store.support_ticket_reads.filter((r) => !doomed.has(r))
+        return sendResponse(res, 200, [])
       }
     }
 

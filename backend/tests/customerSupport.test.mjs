@@ -223,15 +223,27 @@ test('10 active tickets are allowed, the 11th is refused (429); closed ones do n
   assert.equal((await create('cs-limit', { subject: 'Limit ticket 11' })).status, 201)
 })
 
-test('notifications: SUPPORT_TICKET for the owner on create and on reply', async () => {
+test('notifications: SUPPORT_TICKET for the owner and active admins on create and on reply', async () => {
   const start = notifications.length
   const id = (await create('cs-notify', { subject: 'Notify me' })).body.ticket.id
   await reply('cs-notify', id, 'Follow-up')
   const sent = notifications.slice(start)
-  assert.equal(sent.length, 2)
-  assert.ok(sent.every((n) => n.user_id === 'cs-notify' && n.notification_type === 'SUPPORT_TICKET' && n.related_entity_id === id))
-  assert.equal(sent[0].title, 'Support ticket received')
-  assert.equal(sent[1].title, 'Reply added to your support ticket')
+  const customerNotifs = sent.filter((n) => n.user_id === 'cs-notify')
+  const adminNotifs = sent.filter((n) => n.user_id !== 'cs-notify')
+  assert.equal(customerNotifs.length, 2)
+  assert.ok(customerNotifs.every((n) => n.notification_type === 'SUPPORT_TICKET' && n.related_entity_id === id))
+  assert.equal(customerNotifs[0].title, 'Support ticket received')
+  assert.equal(customerNotifs[1].title, 'Reply added to your support ticket')
+  // Customer notification metadata must not include internal priority.
+  for (const n of customerNotifs) {
+    const meta = JSON.parse(n.metadata || '{}')
+    assert.equal('priority' in meta, false)
+  }
+  // Active admins notified for both created and customer_reply events.
+  assert.ok(adminNotifs.length >= 2)
+  assert.ok(adminNotifs.every((n) => n.notification_type === 'SUPPORT_TICKET' && n.related_entity_id === id))
+  const events = new Set(adminNotifs.map((n) => JSON.parse(n.metadata || '{}').event))
+  assert.deepEqual([...events].sort(), ['created', 'customer_reply'])
 })
 
 test('duplicate submissions: a retry returns the same ticket; a double-click creates one ticket', async () => {

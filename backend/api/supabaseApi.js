@@ -521,12 +521,16 @@ export async function postNotificationToService8002({
   notificationType = 'GPU_DEPLOYMENT',
   relatedEntityId = null,
   metadata = null,
+  idempotencyKey = null,
 }) {
   const internalHeaders = buildInternalServiceHeaders()
   if (!internalHeaders) {
     console.error('[customer-api] Cannot forward notification to 8002: missing ADMIN_SESSION_SECRET / NOTIFICATIONS_INTERNAL_SECRET.')
     return { attempted: false, ok: false, status: 503, notification: null }
   }
+  const cleanIdempotencyKey = typeof idempotencyKey === 'string' && idempotencyKey.trim()
+    ? idempotencyKey.trim().slice(0, 255)
+    : null
   try {
     const res = await fetch(`${getNotificationsServiceBaseUrl()}/api/notifications/internal`, {
       method: 'POST',
@@ -541,6 +545,7 @@ export async function postNotificationToService8002({
         notification_type: notificationType,
         related_entity_id: relatedEntityId,
         metadata: typeof metadata === 'object' && metadata ? metadata : {},
+        ...(cleanIdempotencyKey ? { idempotency_key: cleanIdempotencyKey } : {}),
       }),
       signal: AbortSignal.timeout(5000),
     })
@@ -552,7 +557,7 @@ export async function postNotificationToService8002({
       )
       return { attempted: true, ok: false, status: res.status, notification: null }
     }
-    return { attempted: true, ok: true, status: res.status, notification: body?.notification || null }
+    return { attempted: true, ok: true, status: res.status, duplicate: Boolean(body?.duplicate), notification: body?.notification || null }
   } catch (err) {
     console.error(`[customer-api] Failed to reach notification service (8002) for user '${userId}':`, err?.message || err)
     return { attempted: false, ok: false, status: 0, notification: null }
@@ -566,6 +571,7 @@ export async function insertCustomerNotificationSafe(supabase, {
   notificationType = 'GPU_DEPLOYMENT',
   relatedEntityId = null,
   metadata = null,
+  idempotencyKey = null,
 }) {
   if (!supabase || !userId) return null
 
@@ -579,6 +585,7 @@ export async function insertCustomerNotificationSafe(supabase, {
       notificationType,
       relatedEntityId,
       metadata,
+      idempotencyKey,
     })
     if (dispatched.ok) {
       return dispatched.notification
@@ -1130,6 +1137,95 @@ function throwIfSupportTableMissing(error) {
   if (error) throw error
 }
 
+/**
+ * Best-effort notification fan-out to active administrators (`admin_users.is_active = true`).
+ * When `preferredAdminId` is set and active, only that admin is notified.
+ * When `preferredAdminId` is unset or inactive (and `fallbackToAllActive` is true), all active admins are notified.
+ * Never throws and never leaks message body content or credentials in logs.
+ */
+export async function notifyActiveAdminsSafe(supabase, {
+  preferredAdminId = null,
+  fallbackToAllActive = true,
+  title,
+  message,
+  notificationType = 'SUPPORT_TICKET',
+  relatedEntityId = null,
+  metadata = null,
+  idempotencyPrefix = null,
+}) {
+  if (!supabase || !title || !message) return []
+  try {
+    const activeRes = await supabase
+      .from('admin_users')
+      .select('id')
+      .eq('is_active', true)
+    if (activeRes.error) {
+      console.warn('[support-notify] Failed to load active admins:', activeRes.error.message || activeRes.error)
+      return []
+    }
+    const activeIds = [...new Set((activeRes.data || []).map((row) => String(row?.id || '').trim()).filter(Boolean))]
+    if (!activeIds.length) return []
+
+    const activeSet = new Set(activeIds)
+    const preferred = typeof preferredAdminId === 'string' && preferredAdminId.trim() ? preferredAdminId.trim() : null
+    let targetIds
+    if (preferred && activeSet.has(preferred)) {
+      targetIds = [preferred]
+    } else if (fallbackToAllActive) {
+      targetIds = activeIds
+    } else {
+      return []
+    }
+
+    const results = await Promise.allSettled(
+      targetIds.map((targetAdminId) =>
+        insertCustomerNotificationSafe(supabase, {
+          userId: targetAdminId,
+          title,
+          message,
+          notificationType,
+          relatedEntityId,
+          metadata,
+          idempotencyKey: idempotencyPrefix ? `${idempotencyPrefix}:${targetAdminId}` : null,
+        }),
+      ),
+    )
+
+    results.forEach((result, index) => {
+      if (result.status === 'rejected') {
+        console.warn(
+          `[support-notify] Admin notification failed (entity=${relatedEntityId || 'none'}, admin=${targetIds[index]}):`,
+          result.reason?.message || result.reason,
+        )
+      }
+    })
+    return targetIds
+  } catch (error) {
+    console.warn(
+      `[support-notify] Admin notification fan-out failed (entity=${relatedEntityId || 'none'}):`,
+      error?.message || error,
+    )
+    return []
+  }
+}
+
+async function getSupportTicketRouting(supabase, ticketId) {
+  try {
+    const result = await supabase
+      .from('support_tickets')
+      .select('assigned_admin_id, priority')
+      .eq('id', ticketId)
+      .maybeSingle()
+    if (result.error || !result.data) return { assigned_admin_id: null, priority: 'medium' }
+    return {
+      assigned_admin_id: result.data.assigned_admin_id ?? null,
+      priority: result.data.priority || 'medium',
+    }
+  } catch {
+    return { assigned_admin_id: null, priority: 'medium' }
+  }
+}
+
 async function findOwnSupportTicket(supabase, ticketId, userId) {
   const result = await supabase.from('support_tickets').select(SUPPORT_TICKET_SELECT)
     .eq('id', ticketId).eq('user_id', userId).maybeSingle()
@@ -1342,6 +1438,21 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
           relatedEntityId: ticket.data.id,
           metadata: { ticket_id: ticket.data.id, category, portal: 'llm' },
         })
+        await notifyActiveAdminsSafe(supabase, {
+          title: 'New support ticket',
+          message: `A customer opened a support ticket: "${subject}".`,
+          notificationType: 'SUPPORT_TICKET',
+          relatedEntityId: ticket.data.id,
+          metadata: {
+            ticket_id: ticket.data.id,
+            event: 'created',
+            portal: 'llm',
+            category,
+            status: ticket.data.status,
+            priority: 'medium',
+          },
+          idempotencyPrefix: `support:ticket_created:${ticket.data.id}`,
+        })
         return sendJson(res, 201, { ok: true, ticket: toSupportTicket(ticket.data), messages: [toSupportMessage(first.data)] })
       } finally {
         supportTicketCreatesInFlight.delete(claims.sub)
@@ -1387,6 +1498,25 @@ export async function handleCustomerApi(req, res, path, deps = {}) {
         notificationType: 'SUPPORT_TICKET',
         relatedEntityId: ticketId,
         metadata: { ticket_id: ticketId, reopened: ticket.status === 'resolved', portal: 'llm' },
+      })
+      const routing = await getSupportTicketRouting(supabase, ticketId)
+      await notifyActiveAdminsSafe(supabase, {
+        preferredAdminId: routing.assigned_admin_id,
+        fallbackToAllActive: true,
+        title: 'New customer reply on support ticket',
+        message: `A customer replied to support ticket "${ticket.subject}".`,
+        notificationType: 'SUPPORT_TICKET',
+        relatedEntityId: ticketId,
+        metadata: {
+          ticket_id: ticketId,
+          event: 'customer_reply',
+          portal: 'llm',
+          category: ticket.category,
+          status: updated.data.status,
+          priority: routing.priority,
+          reopened: ticket.status === 'resolved',
+        },
+        idempotencyPrefix: `support:customer_reply:${saved.data.id}`,
       })
       return sendJson(res, 201, { ok: true, ticket: toSupportTicket(updated.data), message: toSupportMessage(saved.data) })
     }
@@ -2498,7 +2628,10 @@ async function handleAdminApi(req, res, path, deps = {}) {
     } else if (isConsoleRoute) {
       admin = deps.admin || (await verifyAdminRequest(req, 'dashboard:view', { supabaseClient: deps.supabase }))
     } else {
-      const isManageRoute = req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE'
+      // POST /api/admin/support-tickets/:id/read records only the caller's own read state, so users:view suffices.
+      const isSupportReadMark =
+        req.method === 'POST' && /^\/api\/admin\/support-tickets\/[^/]+\/read$/.test(path)
+      const isManageRoute = !isSupportReadMark && (req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE')
       const requiredPermission = isManageRoute ? 'users:manage' : 'users:view'
       admin = deps.admin || (await verifyAdminRequest(req, requiredPermission, { supabaseClient: deps.supabase }))
     }
