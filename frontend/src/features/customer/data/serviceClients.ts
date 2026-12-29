@@ -16,6 +16,7 @@ import type {
   NotificationItem,
   NotificationPage,
   NotificationPortal,
+  Order,
   StorageListingResponse,
   WalletBalance,
   WalletTransaction,
@@ -457,8 +458,11 @@ export async function fetchGpuDeployments(signal?: AbortSignal): Promise<GpuDepl
   return body.deployments
 }
 
-export async function fetchGpuOrders(signal?: AbortSignal): Promise<Record<string, unknown>[]> {
-  const body = await customerRequest<{ orders?: Record<string, unknown>[] }>('/api/v1/gpu/orders', { signal })
+/** An `orders` row as GET /api/v1/gpu/orders selects it: every column except organization_id. */
+export type GpuOrder = Omit<Order, 'organization_id'>
+
+export async function fetchGpuOrders(signal?: AbortSignal): Promise<GpuOrder[]> {
+  const body = await customerRequest<{ orders?: GpuOrder[] }>('/api/v1/gpu/orders', { signal })
   if (!Array.isArray(body.orders)) {
     throw new CustomerApiError('invalid_response', defaultMessage('invalid_response'))
   }
