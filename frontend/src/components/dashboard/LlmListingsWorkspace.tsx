@@ -126,7 +126,7 @@ export default function LlmListingsWorkspace() {
       const res = await listAdminLlmListings(signal)
       setCatalogRows(res.listings)
       const missingTags = res.warnings.some((w) => w.toLowerCase().includes('tags'))
-      setTagsSupported(!missingTags && res.listings.some((r) => Array.isArray(r.tags)))
+      setTagsSupported(!missingTags)
     } catch {
       // Leave existing catalogue fallback from /console/llm intact when endpoint is unreachable in read-only tests.
     }
