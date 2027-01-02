@@ -1184,7 +1184,7 @@ class SupabaseTelemetryRepository:
         data = self._request_json(
             "GET",
             "llm_model_endpoints",
-            query_params={"select": "id,model,input_usd_per_1m,output_usd_per_1m,commission_pct,enabled"},
+            query_params={"select": "id,model,input_usd_per_1m,output_usd_per_1m,commission_pct,enabled,tags"},
         )
         if not isinstance(data, list):
             raise SupabaseTelemetryServiceUnavailableError("Unexpected response querying the LLM catalogue.")
