@@ -4,6 +4,7 @@ import { registerOrUpdateCustomer, getCustomerDetails } from '../database/custom
 import { upsertCustomerProfile } from '../database/supabaseCustomerService.js'
 import { isAdminDevFallbackEnabled } from './adminSessionStore.js'
 import { isTestRun } from '../lib/testSafety.js'
+import { issueDemoToken, verifyDemoToken } from '../lib/demoAuth.js'
 
 const MAX_BODY_BYTES = 16 * 1024
 let verifier
@@ -89,6 +90,9 @@ export async function verifyCognitoIdToken(token) {
   if (!token || token.split('.').length !== 3) {
     throw new Error('A valid Cognito ID token is required.')
   }
+
+  const demoClaims = verifyDemoToken(token) // null unless demo mode is on and this is a demo token
+  if (demoClaims) return demoClaims
 
   const payload = await getCognitoVerifier().verify(token)
 
@@ -433,6 +437,23 @@ async function syncProfile(
 export function createCustomerAuthMiddleware(dependencies = {}) {
   return async function customerAuthMiddleware(req, res, next) {
     const path = (req.url || '/').split('?')[0]
+
+    if (path === '/api/customer/demo-login' && req.method === 'POST') {
+      try {
+        const { email, password } = await readJsonBody(req)
+        // Only existing customers (a profiles row) can sign in; no account is created here.
+        const token = await issueDemoToken(email, password, async (cleanEmail) => {
+          const { data, error } = await getSupabaseAdminClient().from('profiles').select('user_id, full_name').eq('email', cleanEmail).limit(1)
+          if (error) throw Object.assign(new Error('Customer lookup failed.'), { statusCode: 503 })
+          const row = data?.[0]
+          return row?.user_id ? { sub: row.user_id, name: row.full_name || undefined } : null
+        })
+        if (token) return sendJson(res, 200, { ok: true, idToken: token })
+        return sendJson(res, 401, { ok: false, error: 'Incorrect demo email or password, or demo sign-in is off.' })
+      } catch (error) {
+        return sendJson(res, error.statusCode || 400, { ok: false, error: error.statusCode ? error.message : 'Invalid request.' })
+      }
+    }
 
     if (
       path !== '/api/customer/profile/sync' ||

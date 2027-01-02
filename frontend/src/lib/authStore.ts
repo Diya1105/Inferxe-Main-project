@@ -121,6 +121,22 @@ export interface CustomerProfile {
   organizationId: string | null
 }
 
+/** Dev-only demo sign-in (backend/lib/demoAuth.js) while AWS Cognito is unavailable. */
+export const DEMO_AUTH_ENABLED = import.meta.env.VITE_DEMO_AUTH === '1'
+
+/** Exchange demo credentials for a demo ID token from the auth server. */
+export async function demoSignIn(email: string, password: string): Promise<string> {
+  const response = await fetch('/api/customer/demo-login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+  const result = await response.json().catch(() => ({}))
+  if (response.ok && typeof result.idToken === 'string') return result.idToken
+  const message = typeof result.error === 'string' && result.error ? result.error : 'Demo sign-in failed.'
+  throw Object.assign(new Error(message), { name: 'DemoSignInError' })
+}
+
 export async function syncCustomerProfile(
   idToken: string,
   extraProfile?: { organization?: string },

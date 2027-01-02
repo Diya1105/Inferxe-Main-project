@@ -14,7 +14,7 @@ import {
 } from 'aws-amplify/auth'
 import { Hub } from 'aws-amplify/utils'
 
-import { saveSession, loginAdminBackend, syncCustomerProfile, ensureFreshSession, getPortalRole, getSession } from '../lib/authStore'
+import { saveSession, loginAdminBackend, syncCustomerProfile, ensureFreshSession, getPortalRole, getSession, DEMO_AUTH_ENABLED, demoSignIn, decodeJwt } from '../lib/authStore'
 import { LLM_PORTAL_PATH } from '../features/llm/paths'
 import { confirmLlmPortal } from '../features/llm/portalConfirm'
 import { CUSTOMER_HOME_PATH } from '../features/customer/home'
@@ -146,6 +146,7 @@ function describeCognitoSignInError(err: unknown): string {
       return 'Unable to reach AWS Cognito. Check your internet connection and try again.'
     case 'TimeoutError':
     case 'ProfileSyncError':
+    case 'DemoSignInError':
       return message
     case 'InvalidParameterException':
     case 'ResourceNotFoundException':
@@ -376,6 +377,25 @@ export default function Login({ initialMode, modal = false }: LoginProps) {
     const cleanEmail = email.trim().toLowerCase()
 
     try {
+      if (DEMO_AUTH_ENABLED) {
+        const idToken = await demoSignIn(cleanEmail, password)
+        const profile = await syncCustomerProfile(idToken, takePendingOrganization(cleanEmail))
+        saveSession({
+          token: idToken,
+          user: {
+            id: profile.id,
+            fullName: profile.fullName,
+            email: profile.email,
+            username: profile.username,
+            role: profile.role,
+            organization: profile.organization || undefined,
+          },
+          expiresAt: (decodeJwt(idToken)?.exp ?? 0) * 1000,
+        })
+        goAfterSignIn()
+        return
+      }
+
       try {
         await signOut()
       } catch (err) {

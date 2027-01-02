@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { verifyDemoToken } from '../lib/demoAuth.js'
 
 const jwksCache = new Map()
 const JWKS_CACHE_DURATION_MS = 60 * 60 * 1000
@@ -50,6 +51,9 @@ export async function verifyCognitoIdToken(
     ? authorizationHeader.match(/^Bearer\s+([^\s]+)$/i)
     : null
   if (!match) return null
+
+  const demoClaims = verifyDemoToken(match[1]) // null unless demo mode is on and this is a demo token
+  if (demoClaims) return demoClaims
 
   if (!userPoolId || !clientId) {
     throw new Error('Cognito token verification is not configured.')

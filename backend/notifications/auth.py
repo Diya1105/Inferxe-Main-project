@@ -27,6 +27,7 @@ _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # b
 if _GUARD_DIR not in _sys.path:
     _sys.path.append(_GUARD_DIR)
 from isolation_guard import load_dotenv, project_env_values  # noqa: E402  (tests never load the project .env: isolation_guard.py)
+import demo_auth  # noqa: E402  (dev-only demo sign-in while Cognito is unavailable)
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 BACKEND_DIR = ROOT_DIR / "backend"
@@ -422,6 +423,13 @@ def verify_cognito_jwt(token: str) -> AuthenticatedUser:
         raise _unauthorized("Invalid token structure.")
     kid = unverified_header.get("kid")
     alg = unverified_header.get("alg")
+
+    try:
+        demo_claims = demo_auth.verify(token)  # checked before the HS256 admin path: demo tokens are HS256 too
+    except jwt.PyJWTError:
+        raise _unauthorized("Invalid or expired demo sign-in.")
+    if demo_claims is not None:
+        return AuthenticatedUser(user_id=str(demo_claims["sub"]), email=str(demo_claims["email"]), roles=[], claims=demo_claims)
 
     if alg == "HS256":
         if unverified_header.get("typ") != "JWT":

@@ -16,6 +16,12 @@ from dotenv import dotenv_values
 from fastapi import Header, HTTPException, status
 from jwt import PyJWKClient, PyJWTError
 
+import sys as _sys
+_BACKEND_DIR = str(Path(__file__).resolve().parents[1])
+if _BACKEND_DIR not in _sys.path:
+    _sys.path.append(_BACKEND_DIR)
+import demo_auth  # noqa: E402  (dev-only demo sign-in while Cognito is unavailable)
+
 logger = logging.getLogger("inferxe.llm_portal.auth")
 
 _FRONTEND_ENV = Path(__file__).resolve().parents[2] / "frontend" / ".env"
@@ -64,6 +70,12 @@ def _unauthorized(detail: str) -> HTTPException:
 
 
 def verify_token(token: str) -> Dict[str, Any]:
+    try:
+        demo_claims = demo_auth.verify(token)  # None unless demo mode is on and this is a demo token
+    except PyJWTError:
+        raise _unauthorized("Invalid or expired sign-in. Please sign in again.")
+    if demo_claims is not None:
+        return demo_claims
     region, pool, client_id = cognito_settings()
     if pool in _PLACEHOLDERS or client_id in _PLACEHOLDERS:
         logger.error("Cognito user pool / client id are not configured; refusing the request.")

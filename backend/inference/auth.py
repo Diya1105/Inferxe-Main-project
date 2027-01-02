@@ -19,6 +19,7 @@ _GUARD_DIR = str(__import__('pathlib').Path(__file__).resolve().parents[1])  # b
 if _GUARD_DIR not in _sys.path:
     _sys.path.append(_GUARD_DIR)
 from isolation_guard import load_dotenv  # noqa: E402  (tests never load the project .env: isolation_guard.py)
+import demo_auth  # noqa: E402  (dev-only demo sign-in while Cognito is unavailable)
 import jwt
 from jwt import PyJWKClient, PyJWTError
 from fastapi import Header, HTTPException, Depends, status
@@ -573,6 +574,17 @@ def verify_cognito_jwt(token: str) -> Dict[str, Any]:
                 headers={"WWW-Authenticate": "Bearer"},
             )
         return claims
+
+    try:
+        demo_claims = demo_auth.verify(token)  # None unless demo mode is on and this is a demo token
+    except PyJWTError as demo_err:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid demo sign-in token: {demo_err}",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if demo_claims is not None:
+        return demo_claims
 
     # Live Production Runtime: Require both User Pool ID and App Client ID; strictly enforce audience verification
     region, user_pool_id, client_id = get_cognito_runtime_config()
