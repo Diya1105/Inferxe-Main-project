@@ -8,6 +8,7 @@ import { selectOrders, type OrderView } from '../../features/customer/data/marke
 import type { CustomerWorkspace, Order } from '../../features/customer/data/types'
 import { CustomerApiError } from '../../features/customer/data/http'
 import * as serviceClients from '../../features/customer/data/serviceClients'
+import { clearResourceCache } from '../../features/customer/data/resourceCache'
 
 // Order cancellation with the automatic wallet refund: the page explains the policy from the server-recorded
 // start time, sends only the status, and reports what the server actually refunded.
@@ -195,5 +196,72 @@ describe('deployment-linked orders', () => {
     await click(button('Archive Order'))
     await click(button('Archive order'))
     expect(text()).toContain('This order belongs to a GPU deployment.')
+  })
+})
+
+// ── PostgreSQL-backed list (GET /api/v1/gpu/orders): it is what the table shows, so every action must re-read it ──
+describe('Orders page keeps the PostgreSQL order list current', () => {
+  let db: Order[]
+  let mockFetchOrders: ReturnType<typeof vi.spyOn<typeof serviceClients, 'fetchGpuOrders'>>
+
+  beforeEach(() => {
+    clearResourceCache()
+    mockFetchOrders = vi.spyOn(serviceClients, 'fetchGpuOrders').mockImplementation(async () => db.map((o) => ({ ...o })))
+    mockUpdate.mockImplementation(async (id, status) => {
+      db = db.map((o) => (o.id === id ? { ...o, status } : o))
+      return null
+    })
+  })
+  afterEach(() => clearResourceCache())
+
+  const viewButton = (id: string) => document.querySelector<HTMLElement>(`button[aria-label="View Details for ORD-${id}"]`)
+  const row = (id: string) => viewButton(id)?.closest('tr')?.textContent ?? ''
+  const openTab = (name: RegExp) => click([...document.querySelectorAll('button')].find((b) => name.test(b.textContent || '')))
+
+  it('shows a cancelled order as Cancelled', async () => {
+    db = [order('p1', 'running', { payment_method: 'wallet', reservation_starts_at: inMinutes(10) })]
+    await render(db)
+    expect(row('p1')).toContain('Running')
+    await click(viewButton('p1'))
+    await click(button('Cancel Order'))
+    await click(button('Cancel order'))
+    expect(row('p1')).toContain('Cancelled')
+    expect(row('p1')).not.toContain('Running')
+  })
+
+  it('moves an order to Archived and back when it is archived and restored', async () => {
+    db = [order('p2', 'completed', { payment_method: 'wallet' })]
+    await render(db)
+    await click(viewButton('p2'))
+    await click(button('Archive Order'))
+    await click(button('Archive order'))
+    expect(row('p2')).toContain('Archived')
+
+    await openTab(/^Archived/)
+    if (!button('Restore to History')) await click(viewButton('p2'))
+    await click(button('Restore to History'))
+    await click(button('Restore order'))
+    await openTab(/^Completed/)
+    expect(row('p2')).toContain('Completed')
+  })
+
+  it('re-reads the list from the Refresh button', async () => {
+    db = [order('p3', 'running', { payment_method: 'wallet' })]
+    await render(db)
+    db = [{ ...db[0], status: 'completed' }] // changed elsewhere, e.g. the deployment settled
+    await click(document.querySelector<HTMLElement>('button[aria-label="Refresh orders"]'))
+    expect(row('p3')).toContain('Completed')
+  })
+
+  it('does not re-read the list when the server refuses the change', async () => {
+    db = [order('p4', 'running', { payment_method: 'wallet', reservation_starts_at: inMinutes(10) })]
+    mockUpdate.mockRejectedValue(new CustomerApiError('server', 'Please try again shortly.', 409))
+    await render(db)
+    const reads = mockFetchOrders.mock.calls.length
+    await click(viewButton('p4'))
+    await click(button('Cancel Order'))
+    await click(button('Cancel order'))
+    expect(row('p4')).toContain('Running')
+    expect(mockFetchOrders).toHaveBeenCalledTimes(reads)
   })
 })

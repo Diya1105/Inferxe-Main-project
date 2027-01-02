@@ -189,7 +189,7 @@ export default function LlmListingFormDialog({
         source_url: cleanSourceUrl || null,
         enabled,
       }
-      if (tagsSupported) {
+      if (tagsSupported && selectedTags.length > 0) {
         payload.tags = selectedTags
       }
       await onCreate(payload)
@@ -455,6 +455,9 @@ export default function LlmListingFormDialog({
                     )
                   })}
                 </div>
+                <small className="mw-muted" style={{ display: 'block', marginTop: 6, fontSize: '0.78rem' }}>
+                  Saved tags replace the built-in tags.
+                </small>
               </div>
             )}
 

@@ -965,4 +965,166 @@ describe('Listings Page (GPU Listings & LLM Listings Tabs)', () => {
     const enablePatch = apiCalls.filter((c) => c.method === 'PATCH').pop()
     expect(enablePatch?.body).toEqual({ id: 'groq/openai/gpt-oss-20b', enabled: true })
   })
+
+  it('shows Tags field when all existing model tags are NULL, omits empty tags on create, sends selected tags, and shows note in edit form', async () => {
+    storeAdminSession('admin')
+    const createdPayloads: Array<Record<string, unknown>> = []
+    let warnings: string[] = []
+
+    const nullTagListing = {
+      id: 'groq/openai/gpt-oss-20b',
+      model: 'GPT-OSS 20B',
+      provider_id: 'groq',
+      input_usd_per_1m: 0.1,
+      output_usd_per_1m: 0.2,
+      is_free: false,
+      commission_pct: 10,
+      source_url: null,
+      enabled: true,
+      tags: null,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    }
+
+    mockFetch.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.endsWith('/verify')) {
+        return jsonResponse(200, {
+          ok: true,
+          valid: true,
+          user: { id: 'admin-1', email: 'admin@inferxe.com', role: 'admin', fullName: 'Inferxe Admin', username: 'admin' },
+        })
+      }
+      if (url.startsWith('/api/admin/data/console/llm')) {
+        return jsonResponse(200, {
+          ok: true,
+          range: '24H',
+          generated_at: '2026-12-18T11:00:00Z',
+          kpis: {
+            active_models: 1, catalog_models: 1, total_models: 1,
+            total_requests: 0, raw_requests: 0, success_requests: 0, failed_requests: 0,
+            success_rate_pct: 0, failure_rate_pct: 0,
+            total_input_tokens: 0, total_output_tokens: 0, total_tokens: 0,
+            avg_latency_ms: 0, p95_latency_ms: 0, avg_throughput_tok_s: 0, total_llm_cost: 0,
+          },
+          telemetry_points: [],
+          providers: [],
+          models: [{
+            id: nullTagListing.id,
+            provider_id: 'groq',
+            model_name: 'GPT-OSS 20B',
+            enabled: true,
+            is_free: false,
+            input_usd_per_1m: 0.1,
+            output_usd_per_1m: 0.2,
+            commission_pct: 10,
+            source_url: null,
+            updated_at: nullTagListing.updated_at,
+            in_catalog: true,
+            tags: [],
+            requests: 0, success_requests: 0, failed_requests: 0, input_tokens: 0, output_tokens: 0,
+          }],
+        })
+      }
+      if (url === '/api/admin/data/llm-listings' && method === 'GET') {
+        return jsonResponse(200, { ok: true, listings: [nullTagListing], warnings })
+      }
+      if (url === '/api/admin/data/llm-listings' && method === 'POST') {
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        createdPayloads.push(body)
+        return jsonResponse(201, { ok: true, listing: { ...nullTagListing, ...body } })
+      }
+      return jsonResponse(200, { ok: true, items: [], providers: [], listings: [] })
+    })
+
+    const setInput = (el: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(el, value)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+
+    await act(async () => {
+      root!.render(
+        <MemoryRouter initialEntries={['/dashboard/provider/listings?tab=llm']}>
+          <Routes>
+            <Route path="/dashboard/provider/listings" element={<MarketplaceWorkspace />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+    })
+    await flushUi()
+
+    // 1. Open Create dialog when all existing tags are NULL -> Tags field + note MUST appear
+    const addBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Add LLM Listing')) as HTMLButtonElement
+    await act(async () => addBtn.click())
+    await flushUi()
+    let dialog = document.querySelector('[role="dialog"][aria-label="Add LLM Listing"]') as HTMLElement
+    expect(dialog.textContent).toContain('Tags (optional)')
+    expect(dialog.textContent).toContain('Saved tags replace the built-in tags.')
+
+    // 2. Create WITHOUT selecting tags -> payload must NOT contain `tags`
+    await act(async () => {
+      setInput(dialog.querySelector('input[aria-label="Model ID"]') as HTMLInputElement, 'no-tags-model')
+      setInput(dialog.querySelector('input[aria-label="Input USD per 1M tokens"]') as HTMLInputElement, '0.1')
+      setInput(dialog.querySelector('input[aria-label="Output USD per 1M tokens"]') as HTMLInputElement, '0.2')
+    })
+    await act(async () => {
+      ;(dialog.querySelector('button[type="submit"]') as HTMLButtonElement).click()
+    })
+    await flushUi()
+    expect(createdPayloads.length).toBe(1)
+    expect('tags' in createdPayloads[0]).toBe(false)
+
+    // 3. Create WITH a selected tag -> payload MUST include selected `tags`
+    await act(async () => addBtn.click())
+    await flushUi()
+    dialog = document.querySelector('[role="dialog"][aria-label="Add LLM Listing"]') as HTMLElement
+    const fastBtn = [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'fast') as HTMLButtonElement
+    expect(fastBtn).toBeTruthy()
+    await act(async () => {
+      setInput(dialog.querySelector('input[aria-label="Model ID"]') as HTMLInputElement, 'with-tags-model')
+      setInput(dialog.querySelector('input[aria-label="Input USD per 1M tokens"]') as HTMLInputElement, '0.1')
+      setInput(dialog.querySelector('input[aria-label="Output USD per 1M tokens"]') as HTMLInputElement, '0.2')
+      fastBtn.click()
+    })
+    await act(async () => {
+      ;(dialog.querySelector('button[type="submit"]') as HTMLButtonElement).click()
+    })
+    await flushUi()
+    expect(createdPayloads.length).toBe(2)
+    expect(createdPayloads[1].tags).toEqual(['fast'])
+
+    // 4. Edit form shows Tags field + informational note
+    const editBtn = host.querySelector('button[aria-label="Edit groq/openai/gpt-oss-20b"]') as HTMLButtonElement
+    await act(async () => editBtn.click())
+    await flushUi()
+    const editDialog = document.querySelector('[role="dialog"][aria-label="Edit LLM Listing"]') as HTMLElement
+    expect(editDialog.textContent).toContain('Tags (optional)')
+    expect(editDialog.textContent).toContain('Saved tags replace the built-in tags.')
+    const cancelBtn = [...editDialog.querySelectorAll('button')].find((b) => b.textContent?.includes('Cancel')) as HTMLButtonElement
+    await act(async () => cancelBtn.click())
+    await flushUi()
+
+    // 5. When API warns that `tags` column is missing -> Tags field stays hidden
+    warnings = ['Database column tags is missing; tags disabled.']
+    await act(async () => {
+      root!.unmount()
+      root = createRoot(host)
+      root.render(
+        <MemoryRouter initialEntries={['/dashboard/provider/listings?tab=llm']}>
+          <Routes>
+            <Route path="/dashboard/provider/listings" element={<MarketplaceWorkspace />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+    })
+    await flushUi()
+    const addBtn2 = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Add LLM Listing')) as HTMLButtonElement
+    await act(async () => addBtn2.click())
+    await flushUi()
+    const hiddenDialog = document.querySelector('[role="dialog"][aria-label="Add LLM Listing"]') as HTMLElement
+    expect(hiddenDialog.textContent).not.toContain('Tags (optional)')
+  })
 })
